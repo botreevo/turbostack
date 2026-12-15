@@ -37,6 +37,9 @@ A second output, the value of play with one piece of lookahead, trained on that 
 model when both look ahead: **28,590 ± 265** over games 1–200, 1,259 ± 294 ahead game by game
 (`models/self-taught-dual.weights`).
 
+A [smaller value network](docs/small-value.md) learned from empty boards with greedy TD(λ). The notes cover late
+breakthroughs, score calibration and how much extra search bought at different CPU budgets.
+
 ## Running things
 
     wac test test                                                  the rules and the piece sequence
