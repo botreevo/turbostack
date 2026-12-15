@@ -4,6 +4,8 @@ Every number is a mean final score over seeded 130-line games (mulberry32 piece 
 model playing the same games, so a difference is play and not luck. "±" is the standard error of the mean, or of the
 mean per-game difference where two models are compared game by game.
 
+For the separate 1,456-weight experiments, see [Greedy TD(λ) and search cost](small-value.md).
+
 ## Greedy play: each piece where the model values the result most
 
 Games 1 to 1,000.
