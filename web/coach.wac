@@ -7,8 +7,10 @@
 //
 // **Choosing a placement.** The game is placements, not falling pieces, so there is no gravity and no clock: the ghost
 // is the legal placement whose cells' centre is nearest the pointer, and pointing under an overhang finds the tucks
-// there. Shift or the wheel steps through the next-nearest; a click or Space drops it. A finger drags the ghost, drawn
-// a little above it so the finger does not hide it, and lifting leaves it there for the Drop button.
+// there. Shift or the wheel steps through the next-nearest; a click or Space drops it. A finger moves the aim rather
+// than being it: each piece's aim starts at the bottom centre, a drag from anywhere on the board moves it by as much as
+// the finger moves, and lifting leaves it there for the Drop button, so the finger never hides the ghost. The aim is
+// drawn as a point with a faint line to the ghost's centre, for the mouse too.
 //
 // **The judge** is the dual network (`models/dist5.weights`, the strongest of its shape) looking one piece ahead: the
 // three placements it values most greedily, and yours, each valued as the mean over the seven pieces that could come
@@ -77,8 +79,9 @@ static i32 ROWS = 19;
 /** The red of the line under the red zone, and of a ghost that would end the game. */
 static i32 ENDING = 0xe5534b;
 
-/** How far above a finger its ghost is aimed, in cells. */
-static f64 FINGER_LIFT = 2.0;
+/** Where each piece's aim starts for a finger, in rows and columns: the middle of the bottom row. */
+static f64 START_I = 19.5;
+static f64 START_J = 5.0;
 
 /** How many of the nearest placements Shift, the wheel and the Cycle button step through. */
 static i32 NEARBY = 5;
@@ -212,6 +215,9 @@ i32[] cellsOf(Placement p) {
 }
 
 /** The centre of a placement's cells, in cells: row then column, the middle of a cell at + 0.5. */
+/** `v` out of `whole`, as a percentage for an attribute, to a hundredth of a percent. */
+string percentOf(f64 v, f64 whole) { return "\{(10000.0 * v / whole).round() / 100.0}%"; }
+
 f64[] centreOf(Placement p) {
   f64 si = 0.0;
   f64 sj = 0.0;
@@ -580,6 +586,15 @@ static string STYLE = """
   .timeframe { position: absolute; inset: -5px; border-radius: 10px; z-index: 0; }
   .timering { position: absolute; z-index: 2; width: 30px; height: 30px; margin: 12px 0 0 12px; border-radius: 50%; pointer-events: none;
               -webkit-mask: radial-gradient(circle, transparent 8px, #000 9px); mask: radial-gradient(circle, transparent 8px, #000 9px); }
+  /* The aim: a point, and a faint line from it to the ghost's centre, over the board. */
+  .aimlayer { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; overflow: visible; }
+  .aimlayer.hidden, .draghint.hidden { display: none; }
+  .draghint { position: absolute; z-index: 3; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none;
+              background: rgba(20, 22, 28, .78); color: #e8ecf1; font-size: .85rem; font-weight: 600; padding: 6px 12px;
+              border-radius: 999px; white-space: nowrap; }
+  .draghint::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #e8ecf1;
+                      margin-right: 8px; vertical-align: 1px; }
+  @media (pointer: fine) { .draghint { display: none; } }
   .timer { position: absolute; z-index: 2; top: 8px; right: 8px; pointer-events: none; }
   .timer.hidden, .timeframe.hidden, .timering.hidden { display: none; }
   .timer .lives { display: flex; gap: 3px; }
@@ -730,6 +745,22 @@ export async i32 main(Page page) {
   canvas.attr("class", "board");
   Element timeFrame = boardWrap.insert("div", canvas);
   timeFrame.attr("class", "timeframe hidden");
+  Element aimLayer = boardWrap.append("svg");
+  aimLayer.attr("class", "aimlayer hidden");
+  // Placed in percentages of the board, since wac-web writes only lower-case attributes and so no `viewBox`.
+  Element aimLine = aimLayer.append("line");
+  aimLine.attr("stroke", "rgba(232, 236, 241, .45)");
+  aimLine.attr("stroke-width", "1.5");
+  aimLine.attr("stroke-dasharray", "3 3");
+  Element aimDot = aimLayer.append("circle");
+  aimDot.attr("fill", "#e8ecf1");
+  aimDot.attr("stroke", "rgba(20, 22, 28, .7)");
+  aimDot.attr("stroke-width", "1.5");
+  aimDot.attr("r", "5");
+  // A finger's first game: where to start a drag. Gone after the first drag, here and on later visits.
+  Element dragHint = boardWrap.append("div");
+  dragHint.attr("class", "draghint hidden");
+  dragHint.text("Drag from here to aim");
   Element timeRing = boardWrap.append("div");
   timeRing.attr("class", "timering hidden");
   Element timerRow = boardWrap.append("div");
@@ -1006,6 +1037,15 @@ export async i32 main(Page page) {
   bool mouseDown = false;
   i32 finger = -2;
   bool aimedByFinger = false;
+  // A finger's drag: where it went down and where the aim was then, and where it is now.
+  f64 fingerX0 = 0.0;
+  f64 fingerY0 = 0.0;
+  f64 fingerX = 0.0;
+  f64 fingerY = 0.0;
+  f64 aimI0 = 0.0;
+  f64 aimJ0 = 0.0;
+  bool draggedEver = false;
+  bool draggedNow = false;
   // The ghost stepped to another of the nearest, by Shift, the wheel or Next: a tick.
   bool ticked = false;
 
@@ -1022,10 +1062,23 @@ export async i32 main(Page page) {
     dirty = true;
   };
   f64 cellPx = CELL as f64;
+  // The finger's aim: where it was when the finger went down, moved as far as the finger has, kept on the board.
+  fn<void()> fingerAim = () => {
+    f64 i = aimI0 + (fingerY - fingerY0) / cellPx;
+    f64 j = aimJ0 + (fingerX - fingerX0) / cellPx;
+    f64 top = TOP_ROW as f64;
+    f64 bottom = (TOP_ROW + ROWS) as f64 - 0.01;
+    aim(i < top ? top : (i > bottom ? bottom : i), j < 0.0 ? 0.0 : (j > 9.99 ? 9.99 : j));
+  };
   canvas.on("pointermove", Listen.none(), (ElementEvent e) => {
     if (e.pointer == finger) {
       aimedByFinger = true;
-      aim((e.y as f64) / cellPx + (TOP_ROW as f64) - FINGER_LIFT, (e.x as f64) / cellPx);
+      fingerX = e.x as f64;
+      fingerY = e.y as f64;
+      if (!draggedEver && (fingerX - fingerX0) * (fingerX - fingerX0) + (fingerY - fingerY0) * (fingerY - fingerY0) > 0.25 * cellPx * cellPx) {
+        draggedNow = true;
+      }
+      fingerAim();
       return;
     }
     if (!mouseDown) { mousePointer = e.pointer; }
@@ -1044,7 +1097,17 @@ export async i32 main(Page page) {
     } else {
       finger = e.pointer;
       aimedByFinger = true;
-      aim((e.y as f64) / cellPx + (TOP_ROW as f64) - FINGER_LIFT, (e.x as f64) / cellPx);
+      fingerX0 = e.x as f64;
+      fingerY0 = e.y as f64;
+      fingerX = fingerX0;
+      fingerY = fingerY0;
+      if (aimI < -50.0) {
+        aimI = START_I;
+        aimJ = START_J;
+      }
+      aimI0 = aimI;
+      aimJ0 = aimJ;
+      dirty = true;
     }
   });
   canvas.on("pointerup", Listen.keys("* capture"), (ElementEvent e) => {
@@ -1155,6 +1218,7 @@ export async i32 main(Page page) {
     musicOn = prefs.indexOf("music=0") < 0;
   }
   redOK = (await page.sys.readFile("coach-redzone.txt")).isOk();
+  draggedEver = (await page.sys.readFile("coach-dragged.txt")).isOk();
   string timerPref = string.fromBytes((await page.sys.readFile("coach-timer.txt")).orElse(u8[]()));
   timerOn = timerPref.indexOf("on") == 0;
   if (timerPref.indexOf("level=") >= 0) { timerLevel = parseInt(timerPref.slice(timerPref.indexOf("level=") + 6, timerPref.len())); }
@@ -1341,6 +1405,14 @@ export async i32 main(Page page) {
           centres[2 * k + 1] = c[1];
         }
         cycle = 0;
+        // A finger's aim starts each piece at the bottom centre; so does any aim before the mouse has moved.
+        if (aimedByFinger || mousePointer == -2) {
+          aim(START_I, START_J);
+          aimI0 = START_I;
+          aimJ0 = START_J;
+          fingerX0 = fingerX;
+          fingerY0 = fingerY;
+        }
         shownAt = page.now();
         timerLimit = pieceMs(timerLevel, board.maxHeight());
         timerLeft = timerLimit;
@@ -1407,6 +1479,12 @@ export async i32 main(Page page) {
       flashedAt = -1.0;
       canvas.attr("class", "board");
     }
+    if (draggedNow) {
+      draggedNow = false;
+      draggedEver = true;
+      if (canSave) { await page.sys.writeFile("coach-dragged.txt", "dragged".toBytes()); }
+    }
+    dragHint.attr("class", !draggedEver && !introOpen && !over && piece >= 0 ? "draghint" : "draghint hidden");
     bool timerShown = timerOn && !introOpen;
     timerRow.attr("class", timerShown ? "timer" : "timer hidden");
     timeFrame.attr("class", timerShown ? "timeframe" : "timeframe hidden");
@@ -1705,6 +1783,20 @@ export async i32 main(Page page) {
       i32[] outline = best >= 0 ? cellsOf(ps[best]) : i32[]();
       bool ending = k >= 0 && endsGame(cs[k]);
       canvas.pixels(10 * CELL, ROWS * CELL, render(colours, CELL, piece < 0 ? 0 : piece, i32[](), ghost, outline, false, ending));
+      // The aim and a line to the ghost's centre, in rows and columns from the board's top-left.
+      if (k >= 0) {
+        string ax = percentOf(aimJ, 10.0);
+        string ay = percentOf(aimI - (TOP_ROW as f64), ROWS as f64);
+        aimLine.attr("x1", ax);
+        aimLine.attr("y1", ay);
+        aimLine.attr("x2", percentOf(centres[2 * k + 1], 10.0));
+        aimLine.attr("y2", percentOf(centres[2 * k] - (TOP_ROW as f64), ROWS as f64));
+        aimDot.attr("cx", ax);
+        aimDot.attr("cy", ay);
+        aimLayer.attr("class", "aimlayer");
+      } else {
+        aimLayer.attr("class", "aimlayer hidden");
+      }
       if (over) {
         pieceLine.text("");
       } else if (k >= 0) {
