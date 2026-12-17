@@ -9,7 +9,8 @@
 // is the legal placement whose cells' centre is nearest the pointer, and pointing under an overhang finds the tucks
 // there. Shift or the wheel steps through the next-nearest; a click or Space drops it. A finger moves the aim rather
 // than being it: each piece's aim starts at the bottom centre, a drag from anywhere on the board moves it by as much as
-// the finger moves, and lifting leaves it there for the Drop button, so the finger never hides the ghost. The aim is
+// the finger moves, and lifting leaves it there, so the finger never hides the ghost; a tap anywhere on the board (or
+// the Drop button) places it. The aim is
 // drawn as a point with a faint line to the ghost's centre, for the mouse too.
 //
 // **The judge** is the dual network (`models/dist5.weights`, the strongest of its shape) looking one piece ahead: the
@@ -760,7 +761,7 @@ export async i32 main(Page page) {
   // A finger's first game: where to start a drag. Gone after the first drag, here and on later visits.
   Element dragHint = boardWrap.append("div");
   dragHint.attr("class", "draghint hidden");
-  dragHint.text("Drag from here to aim");
+  dragHint.text("Drag from here to aim · tap to place");
   Element timeRing = boardWrap.append("div");
   timeRing.attr("class", "timering hidden");
   Element timerRow = boardWrap.append("div");
@@ -1044,6 +1045,7 @@ export async i32 main(Page page) {
   f64 fingerY = 0.0;
   f64 aimI0 = 0.0;
   f64 aimJ0 = 0.0;
+  f64 fingerAt = 0.0;
   bool draggedEver = false;
   bool draggedNow = false;
   // The ghost stepped to another of the nearest, by Shift, the wheel or Next: a tick.
@@ -1099,6 +1101,7 @@ export async i32 main(Page page) {
       aimedByFinger = true;
       fingerX0 = e.x as f64;
       fingerY0 = e.y as f64;
+      fingerAt = page.now();
       fingerX = fingerX0;
       fingerY = fingerY0;
       if (aimI < -50.0) {
@@ -1115,7 +1118,17 @@ export async i32 main(Page page) {
       mouseDown = false;
       dropAsked = true;
     }
-    if (e.pointer == finger) { finger = -2; }
+    if (e.pointer == finger) {
+      finger = -2;
+      // **A tap places the piece**: down and up within 350 ms, having moved under a third of a cell. The
+      // aim goes back to where the tap began, so the small slip of a tap cannot change the placement it confirms.
+      f64 dx = fingerX - fingerX0;
+      f64 dy = fingerY - fingerY0;
+      if (dx * dx + dy * dy < cellPx * cellPx / 9.0 && page.now() - fingerAt < 350.0) {
+        aim(aimI0, aimJ0);
+        dropAsked = true;
+      }
+    }
   });
   canvas.on("pointercancel", Listen.none(), (ElementEvent e) => {
     if (e.pointer == finger) { finger = -2; }
