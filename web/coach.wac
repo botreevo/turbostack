@@ -26,6 +26,11 @@
 // a bell for the model's own move and a droop for a costly one, over a quiet loop. Sound and Music turn them off (M
 // for the music), and the choice is kept with the moves.
 //
+// **The timer is opt-in** (Timer, or T): no falling, just a clock. Each piece has 10 s, a tenth less for every 10 lines
+// cleared (2.5 s at least), shown as a bar draining along the board's top edge. Running out costs one of three lives and
+// starts the clock again for the same piece; running out with none left ends the game. Each move records the time it
+// had and the lives left, so timed moves can be told from untimed ones.
+//
 // **Accounts are opt-in, and anonymous.** Served by the coach's own server, the page asks it `/api/me`; anywhere else —
 // opened from a disk, or on a static site where `/api/*` is not found — there is no answer to believe, and nothing
 // about accounts is shown. With a server, the Account card offers one: no email or password, only a random key the
@@ -74,6 +79,14 @@ static f64 FINGER_LIFT = 2.0;
 
 /** How many of the nearest placements Shift, the wheel and the Cycle button step through. */
 static i32 NEARBY = 5;
+/** The timer's lives, and each piece's time: 10 s, a tenth less for every 10 lines cleared, and never under 2.5 s. */
+static i32 LIVES = 3;
+
+f64 pieceMs(i32 lines) {
+  f64 ms = 10000.0;
+  for (i32 level = 0; level < lines / 10; level++) { ms *= 0.9; }
+  return ms < 2500.0 ? 2500.0 : ms;
+}
 
 /** A move's grade by the expected points it cost: the bounds are first guesses, to be set from measured play. */
 static f64[] GRADE_BOUNDS = [15.0, 100.0, 300.0, 800.0];
@@ -520,7 +533,7 @@ void showHistory(Element summary, Element list, Element more, string[] rows, boo
     entry.append("b").text(thousands(numberIn(row, "score") as~ i32));
     entry.appendText(" · \{whole(numberIn(row, "lines"))} lines · \{pieces > 0.0 ? whole(100.0 * numberIn(row, "best") / pieces) : 0}% best · −\{thousands(whole(lostPer(row)))} a piece");
     Element when = entry.append("span");
-    when.text((how == "cleared" ? "cleared all 130 lines" : (how == "topped" ? "topped out" : "left unfinished"))
+    when.text((how == "cleared" ? "cleared all 130 lines" : (how == "topped" ? "topped out" : (how == "timeout" ? "ran out of time" : "left unfinished")))
               + " · " + ago(now - numberIn(row, "end")));
   }
   more.attr("class", games > 5 ? "" : "hidden");
@@ -551,6 +564,22 @@ static string STYLE = """
   .boardcol { display: flex; flex-direction: column; align-items: center; gap: 6px; }
   canvas { display: block; image-rendering: pixelated; border-radius: 6px; }
   canvas.board { height: max(320px, min(calc(100svh - 190px), 600px)); width: auto; aspect-ratio: 10 / 19; touch-action: none; cursor: crosshair; }
+  /* The timer: a bar that drains along the board's top edge, in its red zone, and the lives left beside it. */
+  .boardwrap { position: relative; }
+  .timer { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; align-items: center; gap: 8px; pointer-events: none; }
+  .timer.hidden { display: none; }
+  .timer .track { flex: 1; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, .16); overflow: hidden; }
+  .timer .fill { height: 100%; border-radius: 4px; background: #e8ecf1; }
+  .timer .fill.low { background: #e5b33a; }
+  .timer .fill.urgent { background: #ef5a52; }
+  .timer .secs { color: #e8ecf1; font: 600 .75rem/1 ui-monospace, SFMono-Regular, Menlo, monospace; min-width: 2.2em; text-align: right; }
+  .timer .lives { display: flex; gap: 3px; }
+  .timer .lives span { width: 10px; height: 10px; border-radius: 2px; background: #e8ecf1; }
+  .timer .lives span.gone { background: rgba(255, 255, 255, .16); }
+  @keyframes timeout1 { from { box-shadow: 0 0 0 4px #ef5a52; } to { box-shadow: 0 0 0 0 transparent; } }
+  @keyframes timeout2 { from { box-shadow: 0 0 0 4px #ef5a52; } to { box-shadow: 0 0 0 0 transparent; } }
+  canvas.board.out1 { animation: timeout1 .6s ease-out; }
+  canvas.board.out2 { animation: timeout2 .6s ease-out; }
   .piece { color: var(--muted); font-size: .9rem; min-height: 1.4em; }
   .piece b { color: var(--text); }
   .quick { font-weight: 600; font-size: .95rem; min-height: 1.4em; }
@@ -583,6 +612,7 @@ static string STYLE = """
   nav.top a:hover { background: var(--accent); color: #fff; }
   nav.top button { height: 30px; font-size: .85rem; padding: 0 10px; }
   .hidden { display: none; }
+  @media (max-width: 520px) { .wide { display: none; } }
   .saverow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .saverow .help { flex: 1 1 100%; margin: 0; }
   .saverow .danger { color: var(--awful); }
@@ -654,7 +684,14 @@ export async i32 main(Page page) {
   // `tools/site.sh` writes the about page beside this one.
   Element about = top.append("a");
   about.attr("href", "about.html");
-  about.text("About this project →");
+  // One span inside the flex link, so the spaces between its words are kept; " this project" goes on a phone.
+  Element aboutLabel = about.append("span");
+  aboutLabel.appendText("About");
+  Element aboutWide = aboutLabel.append("span");
+  aboutWide.attr("class", "wide");
+  aboutWide.text(" this project");
+  aboutLabel.appendText(" →");
+  Element timerButton = top.append("button");
   Element soundButton = top.append("button");
   Element musicButton = top.append("button");
   main.append("h1").text("Play, and see what the model thinks");
@@ -666,8 +703,21 @@ export async i32 main(Page page) {
 
   Element boardCol = layout.append("div");
   boardCol.attr("class", "boardcol");
-  Element canvas = boardCol.append("canvas");
+  Element boardWrap = boardCol.append("div");
+  boardWrap.attr("class", "boardwrap");
+  Element canvas = boardWrap.append("canvas");
   canvas.attr("class", "board");
+  Element timerRow = boardWrap.append("div");
+  timerRow.attr("class", "timer hidden");
+  Element timerTrack = timerRow.append("div");
+  timerTrack.attr("class", "track");
+  Element timerFill = timerTrack.append("div");
+  timerFill.attr("class", "fill");
+  Element timerSecs = timerRow.append("div");
+  timerSecs.attr("class", "secs");
+  Element livesBox = timerRow.append("div");
+  livesBox.attr("class", "lives");
+  Element[] livesShown = [livesBox.append("span"), livesBox.append("span"), livesBox.append("span")];
   Element pieceLine = boardCol.append("div");
   pieceLine.attr("class", "piece");
   // The last verdict in a line, under the board, where a phone's player is looking.
@@ -675,7 +725,7 @@ export async i32 main(Page page) {
   quick.attr("class", "quick");
   Element help = boardCol.append("p");
   help.attr("class", "help");
-  help.text("Point to choose · Shift or scroll: nearby options · click, Space or Enter: drop · H: hint · M: music");
+  help.text("Point to choose · Shift or scroll: nearby options · click, Space or Enter: drop · H: hint · T: timer · M: music");
 
   Element panel = layout.append("div");
   panel.attr("class", "panel");
@@ -906,6 +956,18 @@ export async i32 main(Page page) {
   bool musicOn = true;
   bool touched = false;
   bool audioChanged = false;
+  // **The timer**, when it is on: each piece has `timerLimit` ms to be placed, fewer as lines are cleared; running out
+  // costs one of three lives and starts the time again, and running out with none left ends the game.
+  bool timerOn = false;
+  bool timerChanged = true;
+  i32 lives = LIVES;
+  f64 timerLimit = 0.0;
+  f64 timerLeft = 0.0;
+  f64 lastFrame = 0.0;
+  bool outOfTime = false;
+  i32 flashes = 0;
+  f64 flashedAt = -1.0;
+  i32 lastSecond = -1;
   // Which move the verdict shows: -1 the latest.
   i32 reviewing = -1;
   bool reviewChanged = false;
@@ -988,6 +1050,7 @@ export async i32 main(Page page) {
     else if (e.value == " " || e.value == "Enter") { dropAsked = true; }
     else if (e.value == "h" || e.value == "H") { hint = !hint; dirty = true; }
     else if (e.value == "m" || e.value == "M") { musicOn = !musicOn; audioChanged = true; }
+    else if (e.value == "t" || e.value == "T") { timerOn = !timerOn; timerChanged = true; }
   });
   app.on("pointerdown", Listen.none(), (ElementEvent e) => {
     touched = true;
@@ -997,6 +1060,7 @@ export async i32 main(Page page) {
   cycleButton.on("click", Listen.none(), (ElementEvent e) => { cycle++; ticked = true; dirty = true; });
   soundButton.on("click", Listen.none(), (ElementEvent e) => { soundOn = !soundOn; audioChanged = true; });
   musicButton.on("click", Listen.none(), (ElementEvent e) => { musicOn = !musicOn; audioChanged = true; });
+  timerButton.on("click", Listen.none(), (ElementEvent e) => { timerOn = !timerOn; timerChanged = true; });
   hintButton.on("click", Listen.none(), (ElementEvent e) => { hint = !hint; dirty = true; });
   newButton.on("click", Listen.none(), (ElementEvent e) => { fresh = true; seed = 0; });
   exportButton.on("click", Listen.none(), (ElementEvent e) => { exportAsked = true; });
@@ -1060,6 +1124,7 @@ export async i32 main(Page page) {
     musicOn = prefs.indexOf("music=0") < 0;
   }
   redOK = (await page.sys.readFile("coach-redzone.txt")).isOk();
+  timerOn = string.fromBytes((await page.sys.readFile("coach-timer.txt")).orElse(u8[]())) == "on";
   // Labels the buttons on the first pass of the loop.
   audioChanged = true;
   bool wasOver = false;
@@ -1155,6 +1220,8 @@ export async i32 main(Page page) {
       colours = u8[].filled(200, 0 as u8);
       pieces = Pieces.seeded(seed);
       over = false;
+      outOfTime = false;
+      lives = LIVES;
       moves = Vec.create();
       lost = 0.0;
       bestCount = 0;
@@ -1198,7 +1265,10 @@ export async i32 main(Page page) {
           f32[] rla = f32[].filled(rps.len(), NONE);
           rla[bestK] = numberIn(savedRow, "top") as~ f32;
           rla[savedChoice] = numberIn(savedRow, "mine") as~ f32;
-          string savedHow = "\"hint\":\{savedRow.indexOf("\"hint\":true") >= 0},\"input\":\"\{textIn(savedRow, "input")}\",\"step\":\{whole(numberIn(savedRow, "step"))}";
+          string savedHow = "\"hint\":\{savedRow.indexOf("\"hint\":true") >= 0},\"input\":\"\{textIn(savedRow, "input")}\",\"step\":\{whole(numberIn(savedRow, "step"))}"
+                          + ",\"limit\":\{whole(numberIn(savedRow, "limit"))},\"lives\":\{whole(numberIn(savedRow, "lives"))}";
+          // The lives a timed game had left, as its last move says.
+          if (numberIn(savedRow, "limit") > 0.0) { lives = numberIn(savedRow, "lives") as~ i32; }
           // Shared already, when it was played: it is not sent again.
           Move resumed = Move(rx, board, colours, pc, rps, rcs, rq, rla, savedChoice, numberIn(savedRow, "ms"), savedHow, false, true, bestK,
                         numberIn(savedRow, "loss"), numberIn(savedRow, "rank") as~ i32);
@@ -1239,6 +1309,9 @@ export async i32 main(Page page) {
         }
         cycle = 0;
         shownAt = page.now();
+        timerLimit = pieceMs(board.linesCleared);
+        timerLeft = timerLimit;
+        lastSecond = -1;
       }
       dirty = true;
     }
@@ -1251,6 +1324,66 @@ export async i32 main(Page page) {
         lookFrom(cs, q, la, [hintNext], deeper);
         dirty = true;
       }
+    }
+
+    // The timer runs only while a piece is waiting to be placed and nothing covers the board, with the page seen; a
+    // frame the page spent judging counts for at most a tenth of a second, since nothing could be done in it.
+    f64 now = page.now();
+    f64 frameMs = lastFrame > 0.0 && now - lastFrame < 100.0 ? now - lastFrame : (lastFrame > 0.0 ? 100.0 : 0.0);
+    lastFrame = now;
+    if (timerChanged) {
+      timerChanged = false;
+      timerButton.text(timerOn ? "Timer on" : "Timer off");
+      timerButton.attr("class", timerOn ? "on" : "");
+      if (canSave) { await page.sys.writeFile("coach-timer.txt", (timerOn ? "on" : "off").toBytes()); }
+      // Turned on mid-piece, the piece gets its whole time.
+      timerLeft = timerLimit;
+      lastSecond = -1;
+    }
+    bool timing = timerOn && !over && piece >= 0 && ps.len() > 0 && !introOpen && !redAskOpen && page.visible();
+    if (timing) {
+      timerLeft -= frameMs;
+      if (timerLeft <= 0.0) {
+        lives--;
+        flashes++;
+        canvas.attr("class", flashes % 2 == 0 ? "board out2" : "board out1");
+        flashedAt = now;
+        if (lives <= 0) {
+          lives = 0;
+          outOfTime = true;
+          over = true;
+          quick.attr("class", "quick awful");
+          quick.text("Out of time, with no lives left.");
+          ps = Placement[]();
+          dirty = true;
+        } else {
+          if (soundOn) { droopSound.play(0.8); }
+          quick.attr("class", "quick awful");
+          quick.text("Out of time: \{lives} \{lives == 1 ? "life" : "lives"} left.");
+          timerLeft = timerLimit;
+        }
+        lastSecond = -1;
+      }
+      // A tick for each of the last three seconds.
+      i32 second = (timerLeft / 1000.0).ceil() as~ i32;
+      if (second != lastSecond) {
+        if (lastSecond > 0 && second <= 3 && second >= 1 && soundOn) { tickSound.play(0.5); }
+        lastSecond = second;
+      }
+    }
+    if (flashedAt >= 0.0 && now - flashedAt > 700.0) {
+      flashedAt = -1.0;
+      canvas.attr("class", "board");
+    }
+    timerRow.attr("class", timerOn && !introOpen ? "timer" : "timer hidden");
+    if (timerOn && timerLimit > 0.0) {
+      f64 share = timerLeft / timerLimit;
+      if (share < 0.0) { share = 0.0; }
+      if (over) { share = outOfTime ? 0.0 : share; }
+      timerFill.attr("style", "width: \{(share * 1000.0).floor() / 10.0}%");
+      timerFill.attr("class", share < 0.2 ? "fill urgent" : (share < 0.4 ? "fill low" : "fill"));
+      timerSecs.text(over ? "" : "\{(timerLeft / 1000.0).ceil() as~ i32}s");
+      for (i32 x = 0; x < LIVES; x++) { livesShown[x].attr("class", x < lives ? "" : "gone"); }
     }
 
     if (ticked) {
@@ -1454,7 +1587,7 @@ export async i32 main(Page page) {
     // The saved game's end, once its last move is judged and kept.
     if (gameSync && over && !ended && pending < 0 && moves.len() > 0) {
       ended = true;
-      string how = board.linesCleared >= 130 ? "cleared" : "topped";
+      string how = board.linesCleared >= 130 ? "cleared" : (outOfTime ? "timeout" : "topped");
       await origin.ok()!.request("POST", "/api/game/end", postHeaders(),
                                  "{\"start\":\{started},\"seed\":\{gameSeed},\"how\":\"\{how}\"}".toBytes());
       historyAsked = true;
@@ -1505,7 +1638,8 @@ export async i32 main(Page page) {
       }
       if (!over && k >= 0) {
         i32 span = ps.len() < NEARBY ? ps.len() : NEARBY;
-        string how = "\"hint\":\{hint},\"input\":\"\{aimedByFinger ? "touch" : "mouse"}\",\"step\":\{cycle % span}";
+        string how = "\"hint\":\{hint},\"input\":\"\{aimedByFinger ? "touch" : "mouse"}\",\"step\":\{cycle % span}"
+                   + ",\"limit\":\{timerOn ? whole(timerLimit) : 0},\"lives\":\{timerOn ? lives : 0}";
         Move m = Move(moves.len() + 1, board, colours, piece, ps, cs, q, la, k, page.now() - shownAt, how, sharing, false, 0, 0.0, 0);
         moves.push(m);
         if (pending < 0) { pending = moves.len() - 1; }
@@ -1548,7 +1682,7 @@ export async i32 main(Page page) {
       accuracyDd.text(judgedCount == 0 ? "—" : "\{whole(100.0 * (bestCount as f64) / (judgedCount as f64))}%");
       if (over) {
         bool cleared = board.linesCleared >= 130;
-        overLine.text((cleared ? "Finished all 130 lines" : "Topped out after \{moves.len()} pieces")
+        overLine.text((cleared ? "Finished all 130 lines" : (outOfTime ? "Out of time" : "Topped out") + " after \{moves.len()} \{moves.len() == 1 ? "piece" : "pieces"}")
                       + " — final score \{thousands(board.score)}.");
       }
     }

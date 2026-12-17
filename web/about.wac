@@ -196,8 +196,8 @@ Node page() {
           <li>the board, its score and lines so far, and the piece you placed, with the game's start time and piece
             sequence;</li>
           <li>the value of every placement the piece had, your choice, and the model's;</li>
-          <li>how long you took, whether the hint was showing, whether you used a mouse or touch, and whether you
-            stepped to a nearby option;</li>
+          <li>how long you took, whether the hint was showing, whether you used a mouse or touch, whether you
+            stepped to a nearby option, and, with the timer on, the time you had and the lives you had left;</li>
           <li>the server's time when it arrived.</li>
         </ul>
         <p>To play on another device, choose <em>Link another device</em> for a code that works once within ten minutes,
