@@ -10,10 +10,11 @@
 // there. Shift or the wheel steps through the next-nearest; a click or Space drops it. A finger drags the ghost, drawn
 // a little above it so the finger does not hide it, and lifting leaves it there for the Drop button.
 //
-// **The judge** is the dual network looking one piece ahead: the three placements it values most greedily, and yours,
-// each valued as the mean over the seven pieces that could come next of the best that piece then allows. Placements
-// it did not look ahead from keep their greedy value. A move's cost is the best of those values less yours — expected
-// points, not luck: both are valued on the same position, so the pieces still to come cancel out.
+// **The judge** is the dual network (`models/dist5.weights`, the strongest of its shape) looking one piece ahead: the
+// three placements it values most greedily, and yours, each valued as the mean over the seven pieces that could come
+// next of the best that piece then allows. Placements it did not look ahead from keep their greedy value. A move's cost
+// is the best of those values less yours — expected points, not luck: both are valued on the same position, so the
+// pieces still to come cancel out.
 //
 // **Every move is kept** in the browser's own storage, one file per game, with every placement's value, so a model of
 // the player can be fitted to them later; Download my data saves them all as JSON lines — or, where the browser gives
@@ -25,14 +26,16 @@
 // a bell for the model's own move and a droop for a costly one, over a quiet loop. Sound and Music turn them off (M
 // for the music), and the choice is kept with the moves.
 //
-// **Sharing is opt-in.** Served by the coach's own server, the page asks it `/api/me`; anywhere else — opened from a
-// disk, or on a static site where `/api/*` is not found — there is no answer to believe, and nothing about sharing is
-// shown. With a server, a box beside the data buttons, unticked unless this browser already shares, turns sharing on:
-// the server sets a cookie the page cannot read, and answers the data code it keeps the moves under. From then on each
-// move's line is sent as it is judged, without waiting for the answer, so a slow or failing server never holds up
-// play; moves made before sharing was on are never sent. Download my data then adds the server's copy to the same file,
-// and Delete my data deletes it there too. A data code from another browser can download, delete or adopt what is kept
-// under it. No one signs in: the code is the only key.
+// **Accounts are opt-in, and anonymous.** Served by the coach's own server, the page asks it `/api/me`; anywhere else —
+// opened from a disk, or on a static site where `/api/*` is not found — there is no answer to believe, and nothing
+// about accounts is shown. With a server, the Account card offers one: no email or password, only a random key the
+// server sets in a cookie the page cannot read, and answers so the player can keep it. An account means sharing: each
+// move's line is sent as it is judged, without waiting for the answer, so a slow or failing server never holds up play,
+// and moves made before there was an account are never sent. Its game is saved on the server move by move and picked up
+// where it was left, on any device, and the games it finishes (or leaves) are listed under Your games. A player can
+// give themselves a nickname. **Another device joins** with a link code from a device already signed in (eight
+// letters, good once for ten minutes) or with the account key. Signing out leaves the account as it was, for the key or
+// a link code to come back to; Delete my data deletes it, here and on the server.
 
 import { Page, Element, ElementEvent, Listen, Origin, Sound, Voice } from "web";
 import { Result, Vec } from "core";
@@ -42,7 +45,7 @@ import { Pieces } from "../src/game.wac";
 import { lookahead } from "../src/lookahead.wac";
 import { finalScoresOf } from "../src/selfplay.wac";
 import { ValueConfig, ValueNet } from "../src/value.wac";
-import { parseInt } from "../src/text.wac";
+import { parseInt, parseNumber, splitOn } from "../src/text.wac";
 import { dualWeights } from "./dualweights.wac";
 import { RATE, landing, tick, clearing, bell, droop, fall, music } from "./sounds.wac";
 
@@ -386,6 +389,21 @@ string cleanCode(string typed) {
   return string.fromBytes(out.toArray());
 }
 
+/** A JSON string literal of `s`, for what the player typed. */
+string jsonQuoted(string s) {
+  Vec<u8> out = Vec.create();
+  out.push(34 as u8);
+  u8[] b = s.toBytes();
+  for (i32 i = 0; i < b.len(); i++) {
+    u8 c = b[i];
+    if (c == 34 || c == 92) { out.push(92 as u8); }
+    // Control characters are dropped: nothing typed in one line needs them.
+    if (c >= 32) { out.push(c); }
+  }
+  out.push(34 as u8);
+  return string.fromBytes(out.toArray());
+}
+
 /**
  * One move's line sent to the server, and not waited for: play goes on whatever the network does, and `done` hears the
  * status the server answered, or 0 when none came.
@@ -395,25 +413,118 @@ async void shareMove(Origin server, string line, fn<void(i32)> done) {
   done(sent.isOk() ? sent.ok()!.status : 0);
 }
 
-/**
- * The note under the sharing box. Sharing, it is the data code and what it is for. Not sharing, it is `lead`, then —
- * when this browser has just stopped and still knows its code — that what was shared stays on the server, and the code
- * is what reaches it.
- */
-void showShare(Element note, bool sharing, string code, string lead) {
+/** The Account card's line: who is playing, or what an account is for. */
+void showAccount(Element note, bool account, string nickname) {
   while (note.kids.len() > 0) { note.kidAt(0).remove(); }
-  if (sharing) {
-    note.appendText("Your data code: ");
-    note.append("code").text(code);
-    note.appendText(". Keep this code to download or delete your shared moves from any browser. Download my data adds the server's copy of them to the same file.");
+  if (!account) {
+    note.appendText("No account: your moves stay in this browser. An account is anonymous, with no email or password. With one, your moves are shared to help train the coach, your game is saved as you play so you can pick it up on another device, and your games are listed here.");
     return;
   }
-  note.appendText(lead);
-  if (code != "") {
-    note.appendText(" Moves already shared stay on the server until you delete them: keep your data code, ");
-    note.append("code").text(code);
-    note.appendText(", if you want to download or delete them later, from here or any browser.");
+  if (nickname.len() > 0) {
+    note.appendText("Playing as ");
+    note.append("b").text(nickname);
+    note.appendText(". ");
+  } else {
+    note.appendText("Playing with an anonymous account and no nickname. ");
   }
+  note.appendText("Your moves are shared to help train the coach, and your game is saved as you play.");
+}
+
+/** The account key, and what it is for. */
+void showKey(Element note, string code) {
+  while (note.kids.len() > 0) { note.kidAt(0).remove(); }
+  note.appendText("Your account key: ");
+  note.append("code").text(code);
+  note.appendText(". It is the only way back into this account if every device signed in to it signs out, so keep it somewhere safe and private: anyone with it can play as you, download your data or delete it.");
+}
+
+/** The lines of `text` that are not empty, added to `into`. */
+void pushLines(Vec<string> into, string text) {
+  string[] parts = splitOn(text, 10 as u8);
+  for (i32 i = 0; i < parts.len(); i++) { if (parts[i].len() > 0) { into.push(parts[i]); } }
+}
+
+/** A number in one of the JSON lines this page and its server write, by key; -1 when it is not there. */
+f64 numberIn(string line, string key) {
+  string k = "\"" + key + "\":";
+  i32 at = line.indexOf(k);
+  if (at < 0) { return 0.0 - 1.0; }
+  u8[] b = line.toBytes();
+  i32 from = at + k.len();
+  i32 to = from;
+  while (to < b.len() && ((b[to] >= 48 && b[to] <= 57) || b[to] == 45 || b[to] == 46)) { to++; }
+  return to > from ? parseNumber(line.slice(from, to)) : 0.0 - 1.0;
+}
+
+/** A string in one of those lines, by key; "" when it is not there. */
+string textIn(string line, string key) {
+  string k = "\"" + key + "\":\"";
+  i32 at = line.indexOf(k);
+  if (at < 0) { return ""; }
+  string rest = line.slice(at + k.len(), line.len());
+  return rest.slice(0, rest.indexOf("\""));
+}
+
+/** How long ago, from milliseconds. */
+string ago(f64 ms) {
+  i32 minutes = (ms / 60000.0) as~ i32;
+  if (minutes < 1) { return "just now"; }
+  if (minutes < 60) { return "\{minutes} min ago"; }
+  if (minutes < 48 * 60) { return "\{minutes / 60} h ago"; }
+  return "\{minutes / (60 * 24)} days ago";
+}
+
+/** A finished game's points lost a piece. */
+f64 lostPer(string row) {
+  f64 pieces = numberIn(row, "pieces");
+  return pieces > 0.0 ? numberIn(row, "lost") / pieces : 0.0;
+}
+
+/**
+ * Your games: the newest first, five unless `all`, each its score, lines, share of best moves and points lost a piece,
+ * how it ended and when; above them the best score and how the last five compare with the five before. `rows` is the
+ * server's answer: its clock, then a summary a game, oldest first.
+ */
+void showHistory(Element summary, Element list, Element more, string[] rows, bool all) {
+  while (list.kids.len() > 0) { list.kidAt(0).remove(); }
+  f64 now = rows.len() > 0 ? numberIn(rows[0], "now") : 0.0;
+  i32 games = rows.len() - 1;
+  if (games <= 0) {
+    summary.text("Games you finish, or leave for a new one, are listed here.");
+    more.attr("class", "hidden");
+    return;
+  }
+  i32 bestScore = 0;
+  for (i32 i = 1; i < rows.len(); i++) {
+    i32 sc = numberIn(rows[i], "score") as~ i32;
+    if (sc > bestScore) { bestScore = sc; }
+  }
+  string trend = "";
+  if (games >= 2) {
+    i32 recent = games < 10 ? games / 2 : 5;
+    f64 a = 0.0;
+    f64 b = 0.0;
+    for (i32 i = 0; i < recent; i++) {
+      a += lostPer(rows[rows.len() - 1 - i]);
+      b += lostPer(rows[rows.len() - 1 - recent - i]);
+    }
+    trend = " · lately −\{thousands(whole(a / (recent as f64)))} a piece (before: −\{thousands(whole(b / (recent as f64)))})";
+  }
+  summary.text("\{games} game\{games == 1 ? "" : "s"} · best score \{thousands(bestScore)}" + trend);
+  for (i32 i = rows.len() - 1; i >= 1 && (all || i > rows.len() - 6); i--) {
+    string row = rows[i];
+    f64 pieces = numberIn(row, "pieces");
+    string how = textIn(row, "how");
+    Element entry = list.append("div");
+    entry.attr("class", "game");
+    entry.append("b").text(thousands(numberIn(row, "score") as~ i32));
+    entry.appendText(" · \{whole(numberIn(row, "lines"))} lines · \{pieces > 0.0 ? whole(100.0 * numberIn(row, "best") / pieces) : 0}% best · −\{thousands(whole(lostPer(row)))} a piece");
+    Element when = entry.append("span");
+    when.text((how == "cleared" ? "cleared all 130 lines" : (how == "topped" ? "topped out" : "left unfinished"))
+              + " · " + ago(now - numberIn(row, "end")));
+  }
+  more.attr("class", games > 5 ? "" : "hidden");
+  more.text(all ? "Show fewer" : "Show all \{games}");
 }
 
 Element stat(Element parent, string label) {
@@ -488,13 +599,19 @@ static string STYLE = """
                           background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
   .introcard .aboutline a { display: block; color: var(--accent); font-weight: 700; font-size: 1rem; text-decoration: none; }
   .saverow button { min-height: 36px; font-weight: 500; flex: none; }
-  .share { flex: 1 1 100%; display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
-  .share.hidden { display: none; }
-  .share label { display: flex; gap: 8px; align-items: center; font-weight: 600; font-size: .92rem; cursor: pointer; }
-  .share label input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--accent); }
+  .account { display: flex; flex-direction: column; gap: 8px; }
+  .account.hidden, .account .buttons.hidden, .account .note.hidden { display: none; }
+  .account .buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+  .account .buttons button { min-height: 36px; font-weight: 500; }
+  .account .danger { color: var(--awful); }
+  .account .linkcode { font: 700 1.3rem ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; color: var(--text); user-select: all; }
+  .history .game { padding: 6px 0; border-top: 1px solid var(--rule); font-variant-numeric: tabular-nums; }
+  .history .game:first-child { border-top: none; }
+  .history .game span { display: block; color: var(--muted); font-size: .85rem; }
+  .historysummary { margin: 0 0 6px; color: var(--muted); font-size: .9rem; }
   .note { color: var(--muted); font-size: .82rem; margin: 0; }
   .note code { font: .92em ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); user-select: all; word-break: break-all; }
-  .share summary { color: var(--accent); font-size: .82rem; cursor: pointer; width: fit-content; }
+  .account summary { color: var(--accent); font-size: .82rem; cursor: pointer; width: fit-content; }
   .coderow { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
   .coderow input { flex: 1 1 100%; min-height: 36px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--rule);
                    background: var(--bg); color: var(--text); font: .88rem ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -601,6 +718,72 @@ export async i32 main(Page page) {
   Element worstList = worstCard.append("div");
   worstList.attr("class", "worst");
 
+  // A player with an account: their games, newest first.
+  Element historyCard = panel.append("section");
+  historyCard.attr("class", "card hidden");
+  historyCard.append("h2").text("Your games");
+  Element historySummary = historyCard.append("p");
+  historySummary.attr("class", "historysummary");
+  Element historyList = historyCard.append("div");
+  historyList.attr("class", "history");
+  Element historyMore = historyCard.append("button");
+  historyMore.attr("class", "hidden");
+
+  // The account, shown once the coach's own server answers.
+  Element accountCard = panel.append("section");
+  accountCard.attr("class", "card account hidden");
+  accountCard.append("h2").text("Account");
+  Element accountNote = accountCard.append("p");
+  accountNote.attr("class", "note");
+  Element createButtons = accountCard.append("div");
+  createButtons.attr("class", "buttons");
+  Element createButton = createButtons.append("button");
+  createButton.attr("class", "primary");
+  createButton.text("Create an account");
+  // Signed in: the nickname, linking another device, the key, and signing out.
+  Element signedIn = accountCard.append("div");
+  signedIn.attr("class", "account hidden");
+  Element nickRow = signedIn.append("div");
+  nickRow.attr("class", "coderow");
+  Element nickInput = nickRow.append("input");
+  nickInput.attr("type", "text");
+  nickInput.attr("placeholder", "Nickname");
+  nickInput.attr("maxlength", "24");
+  nickInput.attr("autocomplete", "nickname");
+  Element nickSave = nickRow.append("button");
+  nickSave.text("Save nickname");
+  Element nickLine = signedIn.append("p");
+  nickLine.attr("class", "note hidden");
+  Element accountButtons = signedIn.append("div");
+  accountButtons.attr("class", "buttons");
+  Element linkButton = accountButtons.append("button");
+  linkButton.text("Link another device");
+  Element signOutButton = accountButtons.append("button");
+  signOutButton.text("Sign out");
+  Element linkLine = signedIn.append("div");
+  linkLine.attr("class", "note hidden");
+  Element keyMore = signedIn.append("details");
+  keyMore.append("summary").text("Your account key");
+  Element keyNote = keyMore.append("p");
+  keyNote.attr("class", "note");
+  Element shareCount = accountCard.append("p");
+  shareCount.attr("class", "note");
+  // A link code or a key from another device, folded away until wanted.
+  Element joinMore = accountCard.append("details");
+  joinMore.append("summary").text("Have a link code or account key?");
+  Element codeRow = joinMore.append("div");
+  codeRow.attr("class", "coderow");
+  Element codeInput = codeRow.append("input");
+  codeInput.attr("type", "text");
+  codeInput.attr("placeholder", "Link code or account key");
+  codeInput.attr("autocomplete", "off");
+  codeInput.attr("spellcheck", "false");
+  Element codeUse = codeRow.append("button");
+  codeUse.text("Use it on this device");
+  Element codeLine = joinMore.append("p");
+  codeLine.attr("class", "note");
+  codeLine.text("On a device signed in to your account, choose Link another device for a code, then enter it here.");
+
   Element saveRow = panel.append("div");
   saveRow.attr("class", "saverow");
   Element saveLine = saveRow.append("p");
@@ -610,37 +793,6 @@ export async i32 main(Page page) {
   Element deleteButton = saveRow.append("button");
   deleteButton.text("Delete my data");
   deleteButton.attr("class", "danger");
-  // Sharing, shown once the coach's own server answers: unticked unless this browser already shares.
-  Element shareRow = saveRow.append("div");
-  shareRow.attr("class", "share hidden");
-  Element shareLabel = shareRow.append("label");
-  Element shareBox = shareLabel.append("input");
-  shareBox.attr("type", "checkbox");
-  shareLabel.appendText("Share my moves to help train the coach");
-  Element shareNote = shareRow.append("p");
-  shareNote.attr("class", "note");
-  Element shareCount = shareRow.append("p");
-  shareCount.attr("class", "note");
-  // A data code from another browser, folded away: most players never need it.
-  Element codeMore = shareRow.append("details");
-  codeMore.append("summary").text("Have a data code?");
-  Element codeRow = codeMore.append("div");
-  codeRow.attr("class", "coderow");
-  Element codeInput = codeRow.append("input");
-  codeInput.attr("type", "text");
-  codeInput.attr("placeholder", "Your data code");
-  codeInput.attr("autocomplete", "off");
-  codeInput.attr("spellcheck", "false");
-  Element codeDownload = codeRow.append("button");
-  codeDownload.text("Download");
-  Element codeDelete = codeRow.append("button");
-  codeDelete.text("Delete");
-  codeDelete.attr("class", "danger");
-  Element codeUse = codeRow.append("button");
-  codeUse.text("Use this code here");
-  Element codeLine = codeMore.append("p");
-  codeLine.attr("class", "note");
-  codeLine.text("Download or delete the moves shared under a code from any browser, or share under it from this one.");
 
   // The start screen, shown on every visit: it says what the coach is and where the moves go, and its Play is the
   // first touch browsers wait for before a page may make a sound.
@@ -658,6 +810,10 @@ export async i32 main(Page page) {
   Element introPlay = introButtons.append("button");
   introPlay.attr("class", "primary");
   introPlay.text("Play");
+  // Offered once a coach server answers and this browser has no account.
+  Element introAccount = introButtons.append("button");
+  introAccount.attr("class", "hidden");
+  introAccount.text("Play with an account");
   Element introAbout = introCard.append("p");
   introAbout.attr("class", "aboutline");
   showLink(introAbout, "about.html", "About this project →");
@@ -704,18 +860,33 @@ export async i32 main(Page page) {
   // Delete my data asks twice: the first click arms it, the second deletes.
   bool deleteArmed = false;
   bool deleteAsked = false;
-  // Sharing: the box as the player left it, what the server has said, and the data code's buttons.
-  bool shareWanted = false;
+  // The account: whether this browser has one (and so shares), its key and nickname, and what the player asked of it.
   bool sharing = false;
   string code = "";
+  string nickname = "";
   bool shareLost = false;
   i32 sharedCount = 0;
   i32 unsentCount = 0;
+  bool createAsked = false;
+  bool introAccountAsked = false;
+  string nickTyped = "";
+  bool nickAsked = false;
+  bool linkAsked = false;
+  // Signing out asks twice, as Delete my data does: the account can only be come back to with its key or a link code.
+  bool signOutArmed = false;
+  bool signOutAsked = false;
   string codeTyped = "";
-  bool codeDownloadAsked = false;
-  bool codeDeleteArmed = false;
-  bool codeDeleteAsked = false;
   bool codeUseAsked = false;
+  bool accountChanged = false;
+  // The saved game to resume, as the server keeps it (a header, then a line a move), and the history to show.
+  Vec<string> resumeRows = Vec.create();
+  string[] historyRows = string[]();
+  bool historyAsked = false;
+  bool historyAllAsked = false;
+  bool historyAll = false;
+  // Whether this game is being saved on the server, and whether its end has been told.
+  bool gameSync = false;
+  bool ended = false;
   bool introOpen = true;
   bool introPlayAsked = false;
   // The red-zone question: asked once, then never again (kept in the browser's storage where there is some).
@@ -808,7 +979,7 @@ export async i32 main(Page page) {
   app.on("keydown", Listen.keys("Enter"), (ElementEvent e) => {
     touched = true;
     page.resumeAudio();
-    // Typing a data code, or pressing Space on the sharing box, is not playing.
+    // Typing a code or a nickname is not playing.
     if (e.target.tag == "input") { return; }
     if (e.value == "Shift") { cycle++; ticked = true; dirty = true; }
     else if (e.value == " " || e.value == "Enter") { dropAsked = true; }
@@ -831,17 +1002,28 @@ export async i32 main(Page page) {
     deleteArmed = !deleteArmed;
     deleteButton.text(deleteArmed ? "Click again to delete everything" : "Delete my data");
   });
-  shareBox.on("change", Listen.none(), (ElementEvent e) => { shareWanted = !shareWanted; });
-  codeInput.on("input", Listen.none(), (ElementEvent e) => { codeTyped = e.value; });
-  codeDownload.on("click", Listen.none(), (ElementEvent e) => { codeDownloadAsked = true; });
-  codeDelete.on("click", Listen.none(), (ElementEvent e) => {
-    if (codeDeleteArmed) { codeDeleteAsked = true; }
-    codeDeleteArmed = !codeDeleteArmed;
-    codeDelete.text(codeDeleteArmed ? "Click again to delete" : "Delete");
+  createButton.on("click", Listen.none(), (ElementEvent e) => { createAsked = true; });
+  nickInput.on("input", Listen.none(), (ElementEvent e) => { nickTyped = e.value; });
+  nickSave.on("click", Listen.none(), (ElementEvent e) => { nickAsked = true; });
+  linkButton.on("click", Listen.none(), (ElementEvent e) => { linkAsked = true; });
+  signOutButton.on("click", Listen.none(), (ElementEvent e) => {
+    if (signOutArmed) { signOutAsked = true; }
+    signOutArmed = !signOutArmed;
+    signOutButton.text(signOutArmed ? "Click again to sign out" : "Sign out");
+    signOutButton.attr("class", signOutArmed ? "danger" : "");
+    linkLine.attr("class", signOutArmed ? "note" : "note hidden");
+    if (signOutArmed) { linkLine.text("Signed out, this device can only come back to the account with your account key, or a link code from another device signed in to it."); }
   });
+  codeInput.on("input", Listen.none(), (ElementEvent e) => { codeTyped = e.value; });
   codeUse.on("click", Listen.none(), (ElementEvent e) => { codeUseAsked = true; });
+  historyMore.on("click", Listen.none(), (ElementEvent e) => { historyAllAsked = true; });
   introPlay.on("click", Listen.none(), (ElementEvent e) => {
     page.resumeAudio();
+    introPlayAsked = true;
+  });
+  introAccount.on("click", Listen.none(), (ElementEvent e) => {
+    page.resumeAudio();
+    introAccountAsked = true;
     introPlayAsked = true;
   });
   // Before anyone has touched the page, the browser would refuse: asking is for coming back.
@@ -880,7 +1062,7 @@ export async i32 main(Page page) {
   bool wasOver = false;
 
   // A coach server, if one served this page: only its `/api/me` answers with "sharing". A page opened from a disk has
-  // no origin, and a static site answers 404, so either way sharing is never offered.
+  // no origin, and a static site answers 404, so either way accounts are never offered.
   Result<Origin, string> origin = await Origin.of(page.sys);
   bool coachServer = false;
   if (origin.isOk()) {
@@ -890,24 +1072,36 @@ export async i32 main(Page page) {
     coachServer = held == "true" || held == "false";
     if (coachServer) {
       sharing = held == "true";
-      shareWanted = sharing;
       code = sharing ? jsonField(said, "code") : "";
-      if (code == "null") { code = ""; }
-      shareBox.prop("checked", sharing ? "true" : "false");
-      showShare(shareNote, sharing, code, "Off: your moves stay in this browser. Ticked, each move you play from then on is also sent to this site's server.");
-      shareRow.attr("class", "share");
-      introData.text(sharing
-        ? "Your moves are kept in this browser, and this browser is sharing them with this site's server to help train the coach: untick “Share my moves to help train the coach” beside Download my data to stop. You can download or delete them at any time."
-        : "Your moves are kept in this browser and sent nowhere unless you choose to: sharing them, to help train the coach, is optional and off until you tick “Share my moves to help train the coach” beside Download my data. You can download or delete them at any time.");
+      nickname = sharing ? jsonField(said, "nickname") : "";
+      accountChanged = true;
+      accountCard.attr("class", "card account");
+      if (sharing) {
+        // A game saved on the server is picked up where it was left, on whichever device.
+        auto saved = await origin.ok()!.request("GET", "/api/game", string[](), u8[]());
+        if (saved.isOk() && saved.ok()!.status == 200) {
+          pushLines(resumeRows, saved.ok()!.text());
+        }
+        historyAsked = true;
+        introData.text((nickname.len() > 0 ? "Welcome back, \{nickname}. " : "Welcome back. ")
+          + (resumeRows.len() > 1 ? "Your saved game is ready where you left it. " : "")
+          + "Your moves are kept in this browser and with your account, and shared to help train the coach. You can download or delete them at any time.");
+      } else {
+        introAccount.attr("class", "");
+        introData.text("Your moves are kept in this browser and sent nowhere. Or play with an account: it is anonymous, with no email or password, saves your game as you play so you can pick it up on another device, and shares your moves to help train the coach. You can download or delete your data at any time.");
+      }
     }
   }
   // How a request to the server went, in words, for what the player asked of it.
-  fn<string(i32)> failed = (i32 status) => status == 400 ? "That is not a data code."
+  fn<string(i32)> failed = (i32 status) => status == 400 ? "That is not a link code or an account key."
+    : status == 404 ? "That link code is not one, or it has been used or has expired: ask for a new one."
+    : status == 410 ? "That account was deleted."
     : status == 429 ? "The server is busy: try again in a minute."
     : "The server could not do that just now: try again later.";
 
   string where = page.location();
   if (where.len() > 5 && where.slice(0, 5) == "game-") { seed = parseInt(where.slice(5, where.len())); }
+  if (resumeRows.len() > 1) { seed = numberIn(resumeRows.get(0), "seed") as~ i32; }
 
   // The game.
   Board board = Board.empty(130);
@@ -944,6 +1138,14 @@ export async i32 main(Page page) {
   while (true) {
     if (fresh) {
       fresh = false;
+      // A saved game left for a new one goes to the history as unfinished.
+      if (gameSync && !ended && moves.len() > 0 && !over) {
+        await origin.ok()!.request("POST", "/api/game/end", postHeaders(),
+                                   "{\"start\":\{started},\"seed\":\{gameSeed},\"how\":\"unfinished\"}".toBytes());
+        historyAsked = true;
+      }
+      gameSync = sharing;
+      ended = false;
       if (seed == 0) { seed = 1 + ((page.now() * 7919.0) % 999983.0).floor() as~ i32; }
       page.go("game-\{seed}", false);
       board = Board.empty(130);
@@ -972,6 +1174,47 @@ export async i32 main(Page page) {
       seed = 0;
       // The next piece.
       piece = -1;
+      if (resumeRows.len() > 1 && numberIn(resumeRows.get(0), "seed") as~ i32 == gameSeed) {
+        // The saved game, replayed: each move's piece comes from the seed, its placement and verdict from the server.
+        started = numberIn(resumeRows.get(0), "start") as~ i64;
+        file = "coach-\{started}-\{gameSeed}.jsonl";
+        Result<u8[], string> savedFile = await page.sys.readFile(file);
+        if (savedFile.isOk()) {
+          pushLines(lines, string.fromBytes(savedFile.ok()!));
+        }
+        for (i32 rx = 1; rx < resumeRows.len(); rx++) {
+          string savedRow = resumeRows.get(rx);
+          i32 pc = pieces.next();
+          Placement[] rps = board.placements(pc);
+          i32 savedChoice = numberIn(savedRow, "choice") as~ i32;
+          i32 bestK = numberIn(savedRow, "best") as~ i32;
+          if (savedChoice < 0 || savedChoice >= rps.len() || bestK < 0 || bestK >= rps.len()) { break; }
+          Board[] rcs = Board[].filled(rps.len(), board);
+          for (i32 rk = 0; rk < rps.len(); rk++) { rcs[rk] = board.after(rps[rk]); }
+          f32[] rq = f32[].filled(rps.len(), 0.0 as~ f32);
+          f32[] rla = f32[].filled(rps.len(), NONE);
+          rla[bestK] = numberIn(savedRow, "top") as~ f32;
+          rla[savedChoice] = numberIn(savedRow, "mine") as~ f32;
+          string savedHow = "\"hint\":\{savedRow.indexOf("\"hint\":true") >= 0},\"input\":\"\{textIn(savedRow, "input")}\",\"step\":\{whole(numberIn(savedRow, "step"))}";
+          // Shared already, when it was played: it is not sent again.
+          Move resumed = Move(rx, board, colours, pc, rps, rcs, rq, rla, savedChoice, numberIn(savedRow, "ms"), savedHow, false, true, bestK,
+                        numberIn(savedRow, "loss"), numberIn(savedRow, "rank") as~ i32);
+          moves.push(resumed);
+          lost += resumed.loss;
+          judgedCount++;
+          if (savedChoice == bestK) { bestCount++; }
+          colours = coloured(colours, rps[savedChoice], pc);
+          board = rcs[savedChoice];
+        }
+        if (moves.len() > 0) {
+          if (board.finished) { over = true; }
+          quick.text("Picked up your saved game at move \{moves.len() + 1}.");
+          expectDd.text(thousands(whole(judgeValue(moves.get(moves.len() - 1), moves.get(moves.len() - 1).choice) as f64)));
+          reviewChanged = true;
+          worstChanged = true;
+        }
+      }
+      resumeRows.clear();
     }
 
     if (piece < 0 && !over) {
@@ -1054,19 +1297,19 @@ export async i32 main(Page page) {
       // This game's moves so far go too; what is played from here is kept as before.
       lines = Vec.create();
       string serverPart = ".";
-      // Sharing, the server's copy goes too, and with it this browser's cookie: sharing is off after.
+      // With an account, the account goes too: everything the server keeps for it, and this browser's cookie.
       if (sharing) {
         auto gone = await origin.ok()!.request("POST", "/api/delete-my-data", postHeaders(), "{}".toBytes());
         i32 status = gone.isOk() ? gone.ok()!.status : 0;
         if (status == 200) {
           i32 files = parseInt(jsonField(gone.ok()!.text(), "deleted"));
-          serverPart = files > 0 ? ", and every move you shared from the server (\{files} \{files == 1 ? "game" : "games"}). Sharing is now off."
-                                 : ". The server held no shared moves. Sharing is now off.";
+          serverPart = ", and your account, with everything the server kept for it"
+                     + (files > 0 ? " (\{files} \{files == 1 ? "game" : "games"} of shared moves)." : ".");
           sharing = false;
-          shareWanted = false;
           code = "";
-          shareBox.prop("checked", "false");
-          showShare(shareNote, false, "", "Sharing is off: your moves stay in this browser.");
+          nickname = "";
+          gameSync = false;
+          accountChanged = true;
         } else {
           serverPart = ", but not your shared moves on the server. " + failed(status);
         }
@@ -1074,71 +1317,159 @@ export async i32 main(Page page) {
       saveLine.text("Deleted this browser's saved games" + serverPart);
     }
 
-    // The sharing box, ticked or unticked: the server is asked, and the box goes back if it says no.
-    if (coachServer && shareWanted != sharing) {
-      bool on = shareWanted;
-      auto said = await origin.ok()!.request("POST", on ? "/api/share" : "/api/unshare", postHeaders(), u8[]());
+    // Creating an account, from the card or the start screen. The game under way is not saved to it: the next one is.
+    if ((createAsked || introAccountAsked) && coachServer && !sharing) {
+      auto said = await origin.ok()!.request("POST", "/api/share", postHeaders(), u8[]());
       i32 status = said.isOk() ? said.ok()!.status : 0;
-      if (status == (on ? 200 : 204)) {
-        sharing = on;
-        if (on) { code = jsonField(said.ok()!.text(), "code"); }
-        showShare(shareNote, sharing, code, "Sharing is off: moves you play from now on stay in this browser.");
-        if (on) { sharedCount = 0; unsentCount = 0; shareCount.text(""); }
+      if (status == 200) {
+        sharing = true;
+        code = jsonField(said.ok()!.text(), "code");
+        nickname = "";
+        sharedCount = 0;
+        unsentCount = 0;
+        shareCount.text("");
+        accountChanged = true;
+        historyAsked = true;
+        // With no move made yet, this game is the account's first.
+        if (moves.len() == 0) { gameSync = true; }
+        quick.attr("class", "quick");
+        quick.text(moves.len() == 0 ? "Account created: this game is saved as you play." : "Account created: your next game is saved as you play.");
       } else {
-        shareWanted = sharing;
-        shareBox.prop("checked", sharing ? "true" : "false");
-        shareNote.text(failed(status));
+        accountNote.text(failed(status));
       }
     }
-    // The server stopped taking this browser's moves — its code deleted from another browser, say: so is the box.
+    createAsked = false;
+    introAccountAsked = false;
+    // The server stopped taking this browser's moves: its account was deleted from another device.
     if (shareLost) {
       shareLost = false;
       sharing = false;
-      shareWanted = false;
       code = "";
-      shareBox.prop("checked", "false");
-      showShare(shareNote, false, "", "Sharing has stopped: the server no longer takes moves from this browser.");
+      nickname = "";
+      gameSync = false;
+      accountChanged = true;
+      shareCount.text("This account was deleted from another device, so this browser no longer has one.");
     }
-    if (codeDownloadAsked || codeDeleteAsked || codeUseAsked) {
-      string typed = cleanCode(codeTyped);
-      string body = "{\"code\":\"" + typed + "\"}";
-      if (typed.len() == 0) {
-        codeLine.text("Type or paste a data code first.");
-      } else if (codeDownloadAsked) {
-        auto got = await origin.ok()!.request("POST", "/api/my-data", postHeaders(), body.toBytes());
-        i32 status = got.isOk() ? got.ok()!.status : 0;
-        if (status == 200) {
-          page.download("turbostack-shared-moves.jsonl", got.ok()!.body);
-          codeLine.text("Downloaded the moves kept under that code, as turbostack-shared-moves.jsonl.");
-        } else {
-          codeLine.text(status == 404 ? "Nothing is kept under that code." : failed(status));
-        }
-      } else if (codeDeleteAsked) {
-        auto gone = await origin.ok()!.request("POST", "/api/delete-my-data", postHeaders(), body.toBytes());
-        i32 status = gone.isOk() ? gone.ok()!.status : 0;
-        i32 files = status == 200 ? parseInt(jsonField(gone.ok()!.text(), "deleted")) : 0;
-        codeLine.text(status != 200 ? failed(status)
-                      : files > 0 ? "Deleted every move kept under that code (\{files} \{files == 1 ? "game" : "games"})."
-                      : "Nothing was kept under that code.");
+    if (nickAsked) {
+      nickAsked = false;
+      auto said = await origin.ok()!.request("POST", "/api/nickname", postHeaders(), ("{\"nickname\":" + jsonQuoted(nickTyped) + "}").toBytes());
+      i32 status = said.isOk() ? said.ok()!.status : 0;
+      nickLine.attr("class", "note");
+      if (status == 200) {
+        nickname = jsonField(said.ok()!.text(), "nickname");
+        nickLine.text(nickname.len() > 0 ? "Saved." : "Nickname cleared.");
+        accountChanged = true;
       } else {
-        auto took = await origin.ok()!.request("POST", "/api/code", postHeaders(), body.toBytes());
+        nickLine.text(status == 400 ? "A nickname is up to 24 characters, without quotes, backslashes or angle brackets." : failed(status));
+      }
+    }
+    if (linkAsked) {
+      linkAsked = false;
+      auto said = await origin.ok()!.request("POST", "/api/link-code", postHeaders(), u8[]());
+      i32 status = said.isOk() ? said.ok()!.status : 0;
+      while (linkLine.kids.len() > 0) { linkLine.kidAt(0).remove(); }
+      linkLine.attr("class", "note");
+      if (status == 200) {
+        linkLine.appendText("On your other device, open this page and enter this code under “Have a link code or account key?”: ");
+        Element shown = linkLine.append("div");
+        shown.attr("class", "linkcode");
+        shown.text(jsonField(said.ok()!.text(), "link"));
+        linkLine.appendText("It works once, for the next \{jsonField(said.ok()!.text(), "minutes")} minutes.");
+      } else {
+        if (status == 403) { shareLost = true; }
+        linkLine.text(failed(status));
+      }
+    }
+    if (signOutAsked) {
+      signOutAsked = false;
+      signOutArmed = false;
+      auto said = await origin.ok()!.request("POST", "/api/unshare", postHeaders(), u8[]());
+      i32 status = said.isOk() ? said.ok()!.status : 0;
+      if (status == 204) {
+        sharing = false;
+        code = "";
+        nickname = "";
+        gameSync = false;
+        accountChanged = true;
+        shareCount.text("Signed out: moves you play from now on stay in this browser.");
+      } else {
+        linkLine.text(failed(status));
+      }
+    }
+    if (codeUseAsked) {
+      codeUseAsked = false;
+      string typed = cleanCode(codeTyped);
+      if (typed.len() == 0) {
+        codeLine.text("Type or paste a link code or an account key first.");
+      } else {
+        auto took = await origin.ok()!.request("POST", "/api/code", postHeaders(), ("{\"code\":\"" + typed + "\"}").toBytes());
         i32 status = took.isOk() ? took.ok()!.status : 0;
         if (status == 200) {
+          string said = took.ok()!.text();
           sharing = true;
-          shareWanted = true;
-          code = jsonField(took.ok()!.text(), "code");
-          shareBox.prop("checked", "true");
-          showShare(shareNote, true, code, "");
-          codeLine.text("This browser now shares under that code: moves you play from now on are kept with it.");
+          code = jsonField(said, "code");
+          nickname = jsonField(said, "nickname");
+          sharedCount = 0;
+          unsentCount = 0;
+          accountChanged = true;
+          historyAsked = true;
+          codeInput.prop("value", "");
+          codeTyped = "";
+          // The account's saved game, if it has one, takes the place of the game here, which was not the account's.
+          auto saved = await origin.ok()!.request("GET", "/api/game", string[](), u8[]());
+          if (saved.isOk() && saved.ok()!.status == 200) {
+            pushLines(resumeRows, saved.ok()!.text());
+          }
+          gameSync = false;
+          if (resumeRows.len() > 1) {
+            seed = numberIn(resumeRows.get(0), "seed") as~ i32;
+            fresh = true;
+          } else {
+            resumeRows.clear();
+          }
+          shareCount.text("This device is now signed in" + (nickname.len() > 0 ? " as \{nickname}" : "") + ". "
+                          + (fresh ? "Your saved game is picked up here." : "Your next game is saved to your account."));
         } else {
           codeLine.text(failed(status));
         }
       }
-      codeDownloadAsked = false;
-      codeDeleteAsked = false;
-      codeUseAsked = false;
-      codeDeleteArmed = false;
-      codeDelete.text("Delete");
+    }
+    if (accountChanged) {
+      accountChanged = false;
+      showAccount(accountNote, sharing, nickname);
+      createButtons.attr("class", sharing ? "buttons hidden" : "buttons");
+      signedIn.attr("class", sharing ? "account" : "account hidden");
+      historyCard.attr("class", sharing ? "card" : "card hidden");
+      signOutButton.text("Sign out");
+      signOutButton.attr("class", "");
+      linkLine.attr("class", "note hidden");
+      nickLine.attr("class", "note hidden");
+      nickInput.prop("value", nickname);
+      nickTyped = nickname;
+      if (sharing) { showKey(keyNote, code); }
+    }
+    // The saved game's end, once its last move is judged and kept.
+    if (gameSync && over && !ended && pending < 0 && moves.len() > 0) {
+      ended = true;
+      string how = board.linesCleared >= 130 ? "cleared" : "topped";
+      await origin.ok()!.request("POST", "/api/game/end", postHeaders(),
+                                 "{\"start\":\{started},\"seed\":\{gameSeed},\"how\":\"\{how}\"}".toBytes());
+      historyAsked = true;
+    }
+    if (historyAsked && sharing) {
+      historyAsked = false;
+      auto got = await origin.ok()!.request("GET", "/api/history", string[](), u8[]());
+      if (got.isOk() && got.ok()!.status == 200) {
+        Vec<string> rows = Vec.create();
+        pushLines(rows, got.ok()!.text());
+        historyRows = rows.toArray();
+        showHistory(historySummary, historyList, historyMore, historyRows, historyAll);
+      }
+    }
+    if (historyAllAsked) {
+      historyAllAsked = false;
+      historyAll = !historyAll;
+      showHistory(historySummary, historyList, historyMore, historyRows, historyAll);
     }
 
     i32 forcedK = -1;
@@ -1274,6 +1605,30 @@ export async i32 main(Page page) {
                           + (unsentCount > 0 ? " · \{unsentCount} not kept by the server" : "") + ".");
         });
       }
+      if (gameSync) {
+        // The move and its verdict, so the game can be picked up with its grades as they were.
+        Board left = m.cs[m.choice];
+        string saved = "{\"start\":\{started},\"seed\":\{gameSeed},\"move\":\{m.number},\"choice\":\{m.choice},\"best\":\{m.best}"
+                     + ",\"loss\":\{whole(m.loss)},\"rank\":\{m.rank},\"ms\":\{whole(m.ms)}"
+                     + ",\"mine\":\{whole(judgeValue(m, m.choice) as f64)},\"top\":\{whole(judgeValue(m, m.best) as f64)}"
+                     + ",\"score\":\{left.score},\"lines\":\{left.linesCleared},\"tetrises\":\{left.tetrises}," + m.how + "}";
+        auto kept = await origin.ok()!.request("POST", "/api/game/move", postHeaders(), saved.toBytes());
+        i32 status = kept.isOk() ? kept.ok()!.status : 0;
+        if (status == 409) {
+          // The game went on in another tab or on another device: this one stops saving, and says where it is.
+          gameSync = false;
+          overLine.text("This game went on on another device, so this one no longer saves it. ");
+          showLink(overLine, "./", "Load the latest");
+        } else if (status == 404 && m.number > 1) {
+          // The saved game was finished or left on another device (a new game there files this one away).
+          gameSync = false;
+          overLine.text("This game was left on another device, so this one no longer saves it. ");
+          showLink(overLine, "./", "Load the latest");
+        } else if (status == 404 || status == 403) {
+          gameSync = false;
+          if (status == 403) { shareLost = true; }
+        }
+      }
       if (canSave) {
         string text = "";
         for (i32 x = 0; x < lines.len(); x++) { text += lines.get(x) + "\n"; }
@@ -1357,7 +1712,7 @@ export async i32 main(Page page) {
       if (all.len() == 0) {
         for (i32 x = 0; x < lines.len(); x++) { all += lines.get(x) + "\n"; }
       }
-      // Sharing, the server's copy follows this browser's in the same file — one download, which browsers let through
+      // With an account, the server's copy follows this browser's in the same file — one download, which browsers let through
       // where they would stop a second — each of its lines `{"at":…,"move":{…}}`, the server's time and the move.
       string serverPart = "";
       if (sharing) {
@@ -1365,9 +1720,9 @@ export async i32 main(Page page) {
         i32 status = mine.isOk() ? mine.ok()!.status : 0;
         if (status == 200) {
           all += mine.ok()!.text();
-          serverPart = "Downloaded this browser's moves, and the server's copy of your shared moves after them in the same file.";
+          serverPart = "Downloaded this browser's moves, and everything your account keeps on the server after them in the same file.";
         } else {
-          serverPart = status == 404 ? "Downloaded this browser's moves; the server holds no shared moves yet."
+          serverPart = status == 404 ? "Downloaded this browser's moves; your account holds nothing on the server yet."
                                      : "Downloaded this browser's moves, but not the server's copy. " + failed(status);
         }
       }

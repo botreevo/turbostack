@@ -130,8 +130,15 @@ Node page() {
             <tr><td>Self-taught, greedy (games 1–1,000)</td><td>23,667 ± 168</td></tr>
             <tr><td>turbostack's model, one piece of lookahead (games 1–200)</td><td>27,331 ± 225</td></tr>
             <tr><td>Self-taught, one piece of lookahead (games 1–200)</td><td>28,590 ± 265</td></tr>
+            <tr><td>The coach's network, one piece of lookahead (games 1–1,000)</td><td>29,650 ± 122</td></tr>
+            <tr><td>The coach's network, searching two pieces ahead (games 1–1,600)</td><td>30,355 ± 94</td></tr>
           </tbody>
         </table>
+        <p>The coach judges with a later network of the same shape, still learned without any human games: the
+          self-taught one, refined over five rounds of labelling positions with a deeper search and fitting the network
+          to those labels (<a href="https://github.com/botreevo/turbostack-gen">turbostack-gen</a>). Searching two
+          pieces ahead, it averages over 30,000 points, but at about 35 seconds a game in native code that is too slow to
+          judge every move in a browser, so the coach looks one piece ahead, as in the table's second-last row.</p>
       </section>
 
       <section>
@@ -174,13 +181,16 @@ Node page() {
 
       <section>
         <h2>Your moves</h2>
-        <p>Each game's moves are kept in this browser's storage, and they stay there unless you turn sharing on. Download
-          my data saves every move this browser has kept as a file, and Delete my data removes them all from this
-          browser.</p>
-        <p>Sharing is off until you tick <em>Share my moves to help train the coach</em>. With it on, each move you play
-          from then on is sent to this site's server; moves from before are never sent. They are kept under a random ID,
-          shown to you as a data code. That makes them pseudonymous, not anonymous: anyone holding the code can read
-          them. A kept move holds:</p>
+        <p>Each game's moves are kept in this browser's storage, and they stay there unless you make an account.
+          Download my data saves every move this browser has kept as a file, and Delete my data removes them all from
+          this browser.</p>
+        <p>An account is optional and anonymous: no name, email or password, only a random key the server keeps in a
+          cookie and shows you as your account key. You can give yourself a nickname, and that is the only thing about you
+          it holds. With an account, each move you play from then on is sent to this site's server, to help train the
+          coach (moves from before are never sent); your game is saved as you play, so you can pick it up on another
+          device; and a summary of each game you finish or leave makes up <em>Your games</em>. Everything is kept under
+          the account key, which makes it pseudonymous, not anonymous: anyone holding the key can read it. A kept move
+          holds:</p>
         <ul>
           <li>the board, its score and lines so far, and the piece you placed, with the game's start time and piece
             sequence;</li>
@@ -189,12 +199,15 @@ Node page() {
             stepped to a nearby option;</li>
           <li>the server's time when it arrived.</li>
         </ul>
-        <p>No name, email or account is asked for or kept. Shared moves are kept for 12 months, then deleted. They may be
-          used to train and evaluate models, and are published only in aggregate. The server keeps daily backups for 14
-          days, so a move deleted here is gone from them within 14 days too.</p>
-        <p>Unticking the box stops sharing in this browser; what was shared stays until you delete it. Delete my data
-          removes the server's copy too while this browser is sharing, and the data code does the same from any
-          browser, under <em>Have a data code?</em>, where it can also download them.</p>
+        <p>To play on another device, choose <em>Link another device</em> for a code that works once within ten minutes,
+          and enter it on the other device under <em>Have a link code or account key?</em>. The account key works there
+          too, at any time.</p>
+        <p>Games are kept for 12 months from when they started, then deleted, with their lines in your history. They
+          may be used to train and evaluate models, and are published only in aggregate. The server keeps daily backups
+          for 14 days, so anything deleted here is gone from them within 14 days too.</p>
+        <p>Signing out leaves the account as it is; only the key or a link code from another device signed in to it
+          brings you back. Delete my data deletes the account and everything the server kept for it, as well as this
+          browser's copy.</p>
       </section>
 
       <section>

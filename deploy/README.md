@@ -6,8 +6,8 @@ with nothing specific to any vendor:
 - **Caddy** terminates TLS (it gets and renews the certificate from Let's Encrypt itself) and passes every request to
   the server on 127.0.0.1:8080.
 - **The server** is a `wac app`, run by node under systemd as the `coach` user (`coach.service`). It serves the page
-  and the about page, and keeps the moves of players who share them as JSON lines in `/var/lib/coach`, which only it
-  can read.
+  and the about page, and keeps each account's moves, saved game, finished games and nickname as files in `/var/lib/coach`, which only
+  it can read.
 - **A daily backup** (`coach-backup.timer`) tars `/var/lib/coach` into `/var/backups/coach` and keeps 14 days of them.
 - **Releases** go to `/opt/coach/releases/<commit>`, with `/opt/coach/current` pointing at the live one; the last
   five are kept, so going back is one symlink and a restart.
@@ -22,8 +22,9 @@ with nothing specific to any vendor:
 3. **A domain name**, such as `coach.example.org`, with DNS records pointing at the machine: an `A` record for its
    IPv4 address and an `AAAA` record for its IPv6 one, if it has one. They must resolve before the first deploy, or
    Caddy cannot get a certificate.
-4. **Nothing secret.** The server has no accounts and signs nothing, so it needs no keys, tokens or passwords. The
-   only secret is SSH access to the machine.
+4. **Nothing secret.** Accounts are anonymous: an account is a random key the server hands out, kept in the
+   browser's cookie, with nothing to sign and no email or password behind it. So the server needs no keys, tokens or
+   passwords; the only secret is SSH access to the machine.
 5. **A decision on retention**, if not the defaults: games are deleted 12 months after they started
    (`RETENTION_DAYS`), and at most 10 GB is kept in all and 20 MB for one player (`MAX_TOTAL_MB`, `MAX_PLAYER_MB`),
    in `/etc/coach/coach.env`. The about page says 12 months and 14 days of backups; change it with them.
@@ -59,15 +60,16 @@ ls -1t /opt/coach/releases
 ln -sfn /opt/coach/releases/<commit> /opt/coach/current && systemctl restart coach
 ```
 
-Logs are in the journal: `journalctl -u coach`. They say what was asked and how it was answered, never a data code,
-an address or a body. Caddy writes no access log.
+Logs are in the journal: `journalctl -u coach`. They say what was asked and how it was answered, never an account key,
+a link code, an address, a nickname or a body. Caddy writes no access log.
 
 ## Checking it
 
 - `https://<domain>/health` answers `{"ok":true}`.
-- The coach loads at `https://<domain>/`, sharing unticked.
-- Ticking "Share my moves" shows a data code, and moves then appear under `/var/lib/coach/players/`.
-- "Delete my data" removes them.
+- The coach loads at `https://<domain>/` with no account, offering "Play with an account".
+- Creating an account saves the game as it is played; moves appear under `/var/lib/coach/players/`.
+- "Link another device" gives a link code that signs a second browser in to the same account and picks up the game.
+- "Delete my data" removes the account's files.
 
 ## Trying it locally
 
@@ -77,4 +79,5 @@ cd server && wac update && PORT=8080 DATA_DIR=/tmp/coach-data \
   wac run --allow-read --allow-write --allow-net --allow-env coach.wac ../dist/site/coach.html ../dist/site/about.html
 ```
 
-Then open `http://localhost:8080/`. Browsers accept its `Secure` cookie on `localhost` without TLS.
+Then open `http://localhost:8080/`. Behind a reverse proxy on another host, set `TRUST_PROXY=1` so the server
+rate-limits by the `X-Forwarded-For` address; on the same machine it trusts the header from loopback anyway. Browsers accept its `Secure` cookie on `localhost` without TLS.

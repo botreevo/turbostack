@@ -7,10 +7,11 @@ model that learned to play it from nothing.
 (`web/play.wac`, `sh tools/site.sh`).
 
 **Play it yourself:** the coach (`web/coach.wac`, `coach.html` on the same site) judges every move you make with the
-self-taught model looking one piece ahead — where it ranks, the points it expects it to cost, and the move it would have
-made — and keeps your moves in the browser for exporting. Served by its own server (`server/coach.wac`), a player can
-choose to share their moves to help train it: off by default, with no accounts, under a random data code with which
-they can download or delete them. `deploy/README.md` says how it is hosted.
+dist5 model (from turbostack-gen) looking one piece ahead — where it ranks, the points it expects it to cost, and the
+move it would have made — and keeps your moves in the browser for exporting. Served by its own server
+(`server/coach.wac`), a player can make an anonymous account: no email or password, just a random key in the browser,
+with a nickname if they like, link codes to carry the account and the game in progress to another device, a history of
+finished games, and their moves shared to help train the coach. Off by default, and they can download or delete it all. `deploy/README.md` says how it is hosted.
 
 ## The game
 
