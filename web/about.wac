@@ -186,7 +186,8 @@ Node page() {
           this browser.</p>
         <p>An account is optional and anonymous: no name, email or password, only a random key the server keeps in a
           cookie and shows you as your account key. You can give yourself a nickname, and that is the only thing about you
-          it holds. With an account, each move you play from then on is sent to this site's server, to help train the
+          it holds. Whoever runs the server sees it beside your account, in its files and its log, so it can tell
+          accounts apart; it is never shown to other players. With an account, each move you play from then on is sent to this site's server, to help train the
           coach (moves from before are never sent); your game is saved as you play, so you can pick it up on another
           device; and a summary of each game you finish or leave makes up <em>Your games</em>. Everything is kept under
           the account key, which makes it pseudonymous, not anonymous: anyone holding the key can read it. A kept move

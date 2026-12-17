@@ -16,7 +16,8 @@
 //
 // **Nothing is kept unless the player makes an account.** An account is anonymous: a random 128-bit key in a cookie
 // (`coach_id`: HttpOnly, Secure, SameSite=Strict), shown to the player as their **account key**. There are no emails or
-// passwords; the key is all the server knows of a player, besides the nickname they may give themselves. It is
+// passwords; the key is all the server knows of a player, besides the nickname they may give themselves, which is how
+// whoever runs the server tells accounts apart (it is in `profile.json` and in the log). It is
 // pseudonymous, not anonymous — the moves of one account are linked — so the page and the about page say so. With an
 // account, the moves a player makes are shared to help train the coach, their game is saved move by move and resumed on
 // any device, and the games they finish (or leave) make up their history.
@@ -41,7 +42,8 @@
 // 2 a second (a burst of 20) and 5,000 a day for one player, and requests at 5 a second (a burst of 50) from one
 // address, link codes tried at one every 5 s (a burst of 10) from one address and 5 a second in all; and the storage
 // limits above. Games older than `RETENTION_DAYS` are deleted once a day, and so are their lines in the history. Its log
-// says what was asked and how it was answered, never a code, an address, a nickname or a body.
+// says what was asked, how it was answered, and for which account (its directory under `players/` and its nickname);
+// never a key, a link code, an address or a body.
 //
 // One small HTTP/1.1 reader is here rather than imported, because wac's `http` package exports its client and not its
 // server half; it reads one request a connection and answers `Connection: close`, which is all the proxy in front
@@ -677,6 +679,7 @@ async Response setNickname(Sys sys, Config c, Request r, string id) {
     }
   }
   await resized(sys, c, dir);
+  sys.stderr().write("nickname: \{hashed(id)} is now \"\{name!}\"\n".toBytes());
   return jsonResponse(200, "{\"nickname\":" + jsonString(name!) + "}", string[]());
 }
 
@@ -984,6 +987,25 @@ async Result<Request, i32> readRequest(Sys sys, Socket sock, i64 deadline, bool 
   return Result.Ok(req);
 }
 
+/**
+ * Which account a request was for, for the log: ` <h> "<nickname>"`, the account's directory under `players/` and its
+ * nickname, so whoever runs the server can tell accounts apart. The account is the cookie's, or the one the response
+ * signs this browser in to; "" when there is none. Never the key itself.
+ */
+async string whoseLog(Sys sys, Config c, Request r, Response res) {
+  string id = cookieId(r);
+  for (string h in res.headers) {
+    if (startsWith(h, "Set-Cookie: coach_id=")) {
+      string rest = h.slice(21, h.len());
+      i32 semi = rest.indexOf(";");
+      id = normalCode(semi < 0 ? rest : rest.slice(0, semi));
+    }
+  }
+  if (id.len() == 0) { return ""; }
+  string nickname = await nicknameOf(sys, c, id);
+  return " \{hashed(id)}" + (nickname.len() > 0 ? " \"\{nickname}\"" : "");
+}
+
 async void connection(Sys sys, Config c, Socket sock) {
   i64 start = (await sys.clock().nowMillis()).unwrap();
   auto got = await readRequest(sys, sock, start + REQUEST_MS as i64, c.trustProxy);
@@ -995,7 +1017,7 @@ async void connection(Sys sys, Config c, Socket sock) {
     Response res = await handle(sys, c, r);
     if (r.method == "HEAD") { res.body = u8[](); }
     await sock.send(written(res));
-    sys.stderr().write("\{res.status} \{r.method} \{r.path}\n".toBytes());
+    sys.stderr().write("\{res.status} \{r.method} \{r.path}\{await whoseLog(sys, c, r, res)}\n".toBytes());
   }
   sock.close();
   c.open[0] = c.open[0] - 1;

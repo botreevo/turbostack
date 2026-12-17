@@ -752,6 +752,9 @@ export async i32 main(Page page) {
   nickInput.attr("autocomplete", "nickname");
   Element nickSave = nickRow.append("button");
   nickSave.text("Save nickname");
+  Element nickNote = signedIn.append("p");
+  nickNote.attr("class", "note");
+  nickNote.text("Whoever runs this site can see your nickname, so they can tell accounts apart. Other players can't.");
   Element nickLine = signedIn.append("p");
   nickLine.attr("class", "note hidden");
   Element accountButtons = signedIn.append("div");

@@ -60,8 +60,9 @@ ls -1t /opt/coach/releases
 ln -sfn /opt/coach/releases/<commit> /opt/coach/current && systemctl restart coach
 ```
 
-Logs are in the journal: `journalctl -u coach`. They say what was asked and how it was answered, never an account key,
-a link code, an address, a nickname or a body. Caddy writes no access log.
+Logs are in the journal: `journalctl -u coach`. They say what was asked and how it was answered, and for which account (its
+directory under `players/` and its nickname), never an account key, a link code, an address or a body. To list the
+accounts with nicknames: `grep -H . /var/lib/coach/players/*/profile.json`. Caddy writes no access log.
 
 ## Checking it
 
