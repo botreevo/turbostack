@@ -693,7 +693,8 @@ bool sameGame(string header, i64 start, i64 seed) {
 
 /**
  * The game's summary, from its header and moves, added to the player's history; the game is then no longer theirs to
- * resume. `how` is `cleared` (all 130 lines), `topped` (built into the red zone, or nowhere to go) or `unfinished`.
+ * resume. `how` is `cleared` (all 130 lines), `topped` (built into the red zone, or nowhere to go), `timeout` (out of
+ * time with no lives left, with the timer on) or `unfinished`.
  */
 async void archive(Sys sys, Config c, string dir, string[] rows, string how, i64 now) {
   auto h = parse(rows[0].toBytes());
@@ -798,7 +799,9 @@ async Response gameEnd(Sys sys, Config c, Request r, string id, i64 now) {
   auto parsed = parse(r.body);
   if (parsed.isErr()) { return text(400, "The end of a game is one JSON object."); }
   string how = parsed.ok()!.member("how")?.text() ?? "";
-  if (how != "cleared" && how != "topped" && how != "unfinished") { return text(400, "how is cleared, topped or unfinished."); }
+  if (how != "cleared" && how != "topped" && how != "timeout" && how != "unfinished") {
+    return text(400, "how is cleared, topped, timeout or unfinished.");
+  }
   string dir = playerDir(c, id);
   string[] rows = await lines(sys, dir + "/game.jsonl");
   if (rows.len() == 0 || !sameGame(rows[0], wholeOf(parsed.ok()!.member("start")), wholeOf(parsed.ok()!.member("seed")))) {

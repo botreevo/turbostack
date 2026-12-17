@@ -26,6 +26,14 @@
 // a bell for the model's own move and a droop for a costly one, over a quiet loop. Sound and Music turn them off (M
 // for the music), and the choice is kept with the moves.
 //
+// **The timer is opt-in** (the Timer menu, or T): no falling, just a clock, as long as the piece would take to fall at
+// an NES Tetris level — from the top down to the stack, at that level's frames a row, 60.0988 frames a second. Level 18,
+// three frames a row, gives a second on an empty board and less as the stack grows; slower levels are on the menu. The
+// level stays put for the game, as a level-18 start does on the NES until 130 lines, the whole of this game. The time
+// left drains as a ring beside the mouse pointer, and around the board's edge, which a phone's player sees around
+// their finger. Running out costs one of three lives and starts the clock again for the same piece; running out with
+// none left ends the game. Each move records its level, the time it had and the lives left.
+//
 // **Accounts are opt-in, and anonymous.** Served by the coach's own server, the page asks it `/api/me`; anywhere else —
 // opened from a disk, or on a static site where `/api/*` is not found — there is no answer to believe, and nothing
 // about accounts is shown. With a server, the Account card offers one: no email or password, only a random key the
@@ -74,6 +82,21 @@ static f64 FINGER_LIFT = 2.0;
 
 /** How many of the nearest placements Shift, the wheel and the Cycle button step through. */
 static i32 NEARBY = 5;
+/** The timer's lives, the NES levels it offers, and the frames a row a piece falls at each of the NES's levels. */
+static i32 LIVES = 3;
+static i32[] TIMER_LEVELS = [0, 5, 8, 12, 15, 18, 19];
+static i32[] NES_FRAMES = [48, 43, 38, 33, 28, 23, 18, 13, 8, 6, 5, 5, 5, 4, 4, 4, 3, 3, 3, 2];
+
+/**
+ * A piece's time at an NES level: as long as it would take to fall from the top of the 20 rows to the top of the stack,
+ * at the level's frames a row and the NES's 60.0988 frames a second.
+ */
+f64 pieceMs(i32 level, i32 height) {
+  i32 frames = level < NES_FRAMES.len() ? NES_FRAMES[level] : 1;
+  i32 rows = 20 - height;
+  if (rows < 1) { rows = 1; }
+  return 1000.0 * ((rows * frames) as f64) / 60.0988;
+}
 
 /** A move's grade by the expected points it cost: the bounds are first guesses, to be set from measured play. */
 static f64[] GRADE_BOUNDS = [15.0, 100.0, 300.0, 800.0];
@@ -520,7 +543,7 @@ void showHistory(Element summary, Element list, Element more, string[] rows, boo
     entry.append("b").text(thousands(numberIn(row, "score") as~ i32));
     entry.appendText(" · \{whole(numberIn(row, "lines"))} lines · \{pieces > 0.0 ? whole(100.0 * numberIn(row, "best") / pieces) : 0}% best · −\{thousands(whole(lostPer(row)))} a piece");
     Element when = entry.append("span");
-    when.text((how == "cleared" ? "cleared all 130 lines" : (how == "topped" ? "topped out" : "left unfinished"))
+    when.text((how == "cleared" ? "cleared all 130 lines" : (how == "topped" ? "topped out" : (how == "timeout" ? "ran out of time" : "left unfinished")))
               + " · " + ago(now - numberIn(row, "end")));
   }
   more.attr("class", games > 5 ? "" : "hidden");
@@ -551,6 +574,24 @@ static string STYLE = """
   .boardcol { display: flex; flex-direction: column; align-items: center; gap: 6px; }
   canvas { display: block; image-rendering: pixelated; border-radius: 6px; }
   canvas.board { height: max(320px, min(calc(100svh - 190px), 600px)); width: auto; aspect-ratio: 10 / 19; touch-action: none; cursor: crosshair; }
+  /* The timer: a ring that drains beside the pointer, the board's edge draining around it, and the lives left. */
+  .boardwrap { position: relative; }
+  .boardwrap canvas.board { position: relative; z-index: 1; }
+  .timeframe { position: absolute; inset: -5px; border-radius: 10px; z-index: 0; }
+  .timering { position: absolute; z-index: 2; width: 30px; height: 30px; margin: 12px 0 0 12px; border-radius: 50%; pointer-events: none;
+              -webkit-mask: radial-gradient(circle, transparent 8px, #000 9px); mask: radial-gradient(circle, transparent 8px, #000 9px); }
+  .timer { position: absolute; z-index: 2; top: 8px; right: 8px; pointer-events: none; }
+  .timer.hidden, .timeframe.hidden, .timering.hidden { display: none; }
+  .timer .lives { display: flex; gap: 3px; }
+  .timer .lives span { width: 10px; height: 10px; border-radius: 2px; background: #e8ecf1; }
+  .timer .lives span.gone { background: rgba(255, 255, 255, .16); }
+  nav.top select { font: inherit; font-weight: 600; font-size: .85rem; height: 30px; border-radius: 12px; border: 1px solid var(--rule);
+                   background: var(--card); color: var(--text); padding: 0 8px; cursor: pointer; }
+  nav.top select.on { color: var(--accent); border-color: var(--accent); }
+  @keyframes timeout1 { from { box-shadow: 0 0 0 4px #ef5a52; } to { box-shadow: 0 0 0 0 transparent; } }
+  @keyframes timeout2 { from { box-shadow: 0 0 0 4px #ef5a52; } to { box-shadow: 0 0 0 0 transparent; } }
+  canvas.board.out1 { animation: timeout1 .6s ease-out; }
+  canvas.board.out2 { animation: timeout2 .6s ease-out; }
   .piece { color: var(--muted); font-size: .9rem; min-height: 1.4em; }
   .piece b { color: var(--text); }
   .quick { font-weight: 600; font-size: .95rem; min-height: 1.4em; }
@@ -581,8 +622,9 @@ static string STYLE = """
               border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--card));
               color: var(--accent); font-weight: 600; font-size: .85rem; text-decoration: none; white-space: nowrap; }
   nav.top a:hover { background: var(--accent); color: #fff; }
-  nav.top button { height: 30px; font-size: .85rem; padding: 0 10px; }
+  nav.top button { height: 30px; font-size: .85rem; padding: 0 10px; white-space: nowrap; }
   .hidden { display: none; }
+  @media (max-width: 520px) { .wide { display: none; } nav.top { gap: 6px; } nav.top button, nav.top select { padding: 0 8px; } }
   .saverow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .saverow .help { flex: 1 1 100%; margin: 0; }
   .saverow .danger { color: var(--awful); }
@@ -654,7 +696,23 @@ export async i32 main(Page page) {
   // `tools/site.sh` writes the about page beside this one.
   Element about = top.append("a");
   about.attr("href", "about.html");
-  about.text("About this project →");
+  // One span inside the flex link, so the spaces between its words are kept; " this project" goes on a phone.
+  Element aboutLabel = about.append("span");
+  aboutLabel.appendText("About");
+  Element aboutWide = aboutLabel.append("span");
+  aboutWide.attr("class", "wide");
+  aboutWide.text(" this project");
+  aboutLabel.appendText(" →");
+  Element timerPick = top.append("select");
+  timerPick.attr("aria-label", "Timer");
+  Element offOption = timerPick.append("option");
+  offOption.attr("value", "off");
+  offOption.text("Timer off");
+  for (i32 level in TIMER_LEVELS) {
+    Element option = timerPick.append("option");
+    option.attr("value", "\{level}");
+    option.text("Timer L\{level}");
+  }
   Element soundButton = top.append("button");
   Element musicButton = top.append("button");
   main.append("h1").text("Play, and see what the model thinks");
@@ -666,8 +724,19 @@ export async i32 main(Page page) {
 
   Element boardCol = layout.append("div");
   boardCol.attr("class", "boardcol");
-  Element canvas = boardCol.append("canvas");
+  Element boardWrap = boardCol.append("div");
+  boardWrap.attr("class", "boardwrap");
+  Element canvas = boardWrap.append("canvas");
   canvas.attr("class", "board");
+  Element timeFrame = boardWrap.insert("div", canvas);
+  timeFrame.attr("class", "timeframe hidden");
+  Element timeRing = boardWrap.append("div");
+  timeRing.attr("class", "timering hidden");
+  Element timerRow = boardWrap.append("div");
+  timerRow.attr("class", "timer hidden");
+  Element livesBox = timerRow.append("div");
+  livesBox.attr("class", "lives");
+  Element[] livesShown = [livesBox.append("span"), livesBox.append("span"), livesBox.append("span")];
   Element pieceLine = boardCol.append("div");
   pieceLine.attr("class", "piece");
   // The last verdict in a line, under the board, where a phone's player is looking.
@@ -675,7 +744,7 @@ export async i32 main(Page page) {
   quick.attr("class", "quick");
   Element help = boardCol.append("p");
   help.attr("class", "help");
-  help.text("Point to choose · Shift or scroll: nearby options · click, Space or Enter: drop · H: hint · M: music");
+  help.text("Point to choose · Shift or scroll: nearby options · click, Space or Enter: drop · H: hint · T: timer · M: music");
 
   Element panel = layout.append("div");
   panel.attr("class", "panel");
@@ -906,6 +975,22 @@ export async i32 main(Page page) {
   bool musicOn = true;
   bool touched = false;
   bool audioChanged = false;
+  // **The timer**, when it is on: each piece has `timerLimit` ms to be placed, fewer as lines are cleared; running out
+  // costs one of three lives and starts the time again, and running out with none left ends the game.
+  bool timerOn = false;
+  i32 timerLevel = 18;
+  // Where the mouse is over the board, in the canvas's own pixels, for the ring; a finger's aim shows no ring.
+  f64 mouseX = -1.0;
+  f64 mouseY = -1.0;
+  bool timerChanged = true;
+  i32 lives = LIVES;
+  f64 timerLimit = 0.0;
+  f64 timerLeft = 0.0;
+  f64 lastFrame = 0.0;
+  bool outOfTime = false;
+  i32 flashes = 0;
+  f64 flashedAt = -1.0;
+  i32 lastSecond = -1;
   // Which move the verdict shows: -1 the latest.
   i32 reviewing = -1;
   bool reviewChanged = false;
@@ -946,6 +1031,8 @@ export async i32 main(Page page) {
     if (!mouseDown) { mousePointer = e.pointer; }
     if (e.pointer == mousePointer) {
       aimedByFinger = false;
+      mouseX = e.x as f64;
+      mouseY = e.y as f64;
       aim((e.y as f64) / cellPx + (TOP_ROW as f64), (e.x as f64) / cellPx);
     }
   });
@@ -988,6 +1075,7 @@ export async i32 main(Page page) {
     else if (e.value == " " || e.value == "Enter") { dropAsked = true; }
     else if (e.value == "h" || e.value == "H") { hint = !hint; dirty = true; }
     else if (e.value == "m" || e.value == "M") { musicOn = !musicOn; audioChanged = true; }
+    else if (e.value == "t" || e.value == "T") { timerOn = !timerOn; timerChanged = true; }
   });
   app.on("pointerdown", Listen.none(), (ElementEvent e) => {
     touched = true;
@@ -997,6 +1085,13 @@ export async i32 main(Page page) {
   cycleButton.on("click", Listen.none(), (ElementEvent e) => { cycle++; ticked = true; dirty = true; });
   soundButton.on("click", Listen.none(), (ElementEvent e) => { soundOn = !soundOn; audioChanged = true; });
   musicButton.on("click", Listen.none(), (ElementEvent e) => { musicOn = !musicOn; audioChanged = true; });
+  timerPick.on("input", Listen.none(), (ElementEvent e) => {
+    timerOn = e.value != "off";
+    if (timerOn) { timerLevel = parseInt(e.value); }
+    timerChanged = true;
+  });
+  // The mouse off the board: no ring.
+  app.on("pointermove", Listen.none(), (ElementEvent e) => { if (e.target.tag != "canvas") { mouseX = -1.0; } });
   hintButton.on("click", Listen.none(), (ElementEvent e) => { hint = !hint; dirty = true; });
   newButton.on("click", Listen.none(), (ElementEvent e) => { fresh = true; seed = 0; });
   exportButton.on("click", Listen.none(), (ElementEvent e) => { exportAsked = true; });
@@ -1060,6 +1155,9 @@ export async i32 main(Page page) {
     musicOn = prefs.indexOf("music=0") < 0;
   }
   redOK = (await page.sys.readFile("coach-redzone.txt")).isOk();
+  string timerPref = string.fromBytes((await page.sys.readFile("coach-timer.txt")).orElse(u8[]()));
+  timerOn = timerPref.indexOf("on") == 0;
+  if (timerPref.indexOf("level=") >= 0) { timerLevel = parseInt(timerPref.slice(timerPref.indexOf("level=") + 6, timerPref.len())); }
   // Labels the buttons on the first pass of the loop.
   audioChanged = true;
   bool wasOver = false;
@@ -1155,6 +1253,8 @@ export async i32 main(Page page) {
       colours = u8[].filled(200, 0 as u8);
       pieces = Pieces.seeded(seed);
       over = false;
+      outOfTime = false;
+      lives = LIVES;
       moves = Vec.create();
       lost = 0.0;
       bestCount = 0;
@@ -1198,7 +1298,10 @@ export async i32 main(Page page) {
           f32[] rla = f32[].filled(rps.len(), NONE);
           rla[bestK] = numberIn(savedRow, "top") as~ f32;
           rla[savedChoice] = numberIn(savedRow, "mine") as~ f32;
-          string savedHow = "\"hint\":\{savedRow.indexOf("\"hint\":true") >= 0},\"input\":\"\{textIn(savedRow, "input")}\",\"step\":\{whole(numberIn(savedRow, "step"))}";
+          string savedHow = "\"hint\":\{savedRow.indexOf("\"hint\":true") >= 0},\"input\":\"\{textIn(savedRow, "input")}\",\"step\":\{whole(numberIn(savedRow, "step"))}"
+                          + ",\"level\":\{whole(numberIn(savedRow, "level"))},\"limit\":\{whole(numberIn(savedRow, "limit"))},\"lives\":\{whole(numberIn(savedRow, "lives"))}";
+          // The lives a timed game had left, as its last move says.
+          if (numberIn(savedRow, "limit") > 0.0) { lives = numberIn(savedRow, "lives") as~ i32; }
           // Shared already, when it was played: it is not sent again.
           Move resumed = Move(rx, board, colours, pc, rps, rcs, rq, rla, savedChoice, numberIn(savedRow, "ms"), savedHow, false, true, bestK,
                         numberIn(savedRow, "loss"), numberIn(savedRow, "rank") as~ i32);
@@ -1239,6 +1342,9 @@ export async i32 main(Page page) {
         }
         cycle = 0;
         shownAt = page.now();
+        timerLimit = pieceMs(timerLevel, board.maxHeight());
+        timerLeft = timerLimit;
+        lastSecond = -1;
       }
       dirty = true;
     }
@@ -1251,6 +1357,73 @@ export async i32 main(Page page) {
         lookFrom(cs, q, la, [hintNext], deeper);
         dirty = true;
       }
+    }
+
+    // The timer runs only while a piece is waiting to be placed and nothing covers the board, with the page seen; a
+    // frame the page spent judging counts for at most a tenth of a second, since nothing could be done in it.
+    f64 now = page.now();
+    f64 frameMs = lastFrame > 0.0 && now - lastFrame < 100.0 ? now - lastFrame : (lastFrame > 0.0 ? 100.0 : 0.0);
+    lastFrame = now;
+    if (timerChanged) {
+      timerChanged = false;
+      timerPick.prop("value", timerOn ? "\{timerLevel}" : "off");
+      timerPick.attr("class", timerOn ? "on" : "");
+      if (canSave) { await page.sys.writeFile("coach-timer.txt", ((timerOn ? "on" : "off") + " level=\{timerLevel}").toBytes()); }
+      // Turned on or changed mid-piece, the piece gets its whole time at the level.
+      if (piece >= 0 && !over) { timerLimit = pieceMs(timerLevel, board.maxHeight()); }
+      timerLeft = timerLimit;
+      lastSecond = -1;
+    }
+    bool timing = timerOn && !over && piece >= 0 && ps.len() > 0 && !introOpen && !redAskOpen && page.visible();
+    if (timing) {
+      timerLeft -= frameMs;
+      if (timerLeft <= 0.0) {
+        lives--;
+        flashes++;
+        canvas.attr("class", flashes % 2 == 0 ? "board out2" : "board out1");
+        flashedAt = now;
+        if (lives <= 0) {
+          lives = 0;
+          outOfTime = true;
+          over = true;
+          quick.attr("class", "quick awful");
+          quick.text("Out of time, with no lives left.");
+          ps = Placement[]();
+          dirty = true;
+        } else {
+          if (soundOn) { droopSound.play(0.8); }
+          quick.attr("class", "quick awful");
+          quick.text("Out of time: \{lives} \{lives == 1 ? "life" : "lives"} left.");
+          timerLeft = timerLimit;
+        }
+        lastSecond = -1;
+      }
+      // One tick as the last quarter of the time starts.
+      i32 quarter = timerLeft < 0.25 * timerLimit ? 1 : 0;
+      if (quarter == 1 && lastSecond == 0 && soundOn) { tickSound.play(0.5); }
+      lastSecond = quarter;
+    }
+    if (flashedAt >= 0.0 && now - flashedAt > 700.0) {
+      flashedAt = -1.0;
+      canvas.attr("class", "board");
+    }
+    bool timerShown = timerOn && !introOpen;
+    timerRow.attr("class", timerShown ? "timer" : "timer hidden");
+    timeFrame.attr("class", timerShown ? "timeframe" : "timeframe hidden");
+    bool ringShown = timerShown && !over && !aimedByFinger && mouseX >= 0.0;
+    timeRing.attr("class", ringShown ? "timering" : "timering hidden");
+    if (timerShown && timerLimit > 0.0) {
+      f64 share = timerLeft / timerLimit;
+      if (share < 0.0 || outOfTime) { share = 0.0; }
+      if (share > 1.0) { share = 1.0; }
+      string colour = share < 0.2 ? "#ef5a52" : (share < 0.4 ? "#e5b33a" : "#e8ecf1");
+      string degrees = "\{(share * 3600.0).floor() / 10.0}deg";
+      // Drawn from twelve o'clock, the part still left going clockwise: it empties the way a clock hand goes.
+      timeFrame.attr("style", "background: conic-gradient(" + (share < 0.4 ? colour : "#2a78d6") + " 0 \{degrees}, rgba(127, 127, 127, .18) \{degrees} 360deg)");
+      if (ringShown) {
+        timeRing.attr("style", "left: \{(1000.0 * mouseX / ((10 * CELL) as f64)).floor() / 10.0}%; top: \{(1000.0 * mouseY / ((ROWS * CELL) as f64)).floor() / 10.0}%; background: conic-gradient(\{colour} 0 \{degrees}, rgba(255, 255, 255, .2) \{degrees} 360deg)");
+      }
+      for (i32 x = 0; x < LIVES; x++) { livesShown[x].attr("class", x < lives ? "" : "gone"); }
     }
 
     if (ticked) {
@@ -1454,7 +1627,7 @@ export async i32 main(Page page) {
     // The saved game's end, once its last move is judged and kept.
     if (gameSync && over && !ended && pending < 0 && moves.len() > 0) {
       ended = true;
-      string how = board.linesCleared >= 130 ? "cleared" : "topped";
+      string how = board.linesCleared >= 130 ? "cleared" : (outOfTime ? "timeout" : "topped");
       await origin.ok()!.request("POST", "/api/game/end", postHeaders(),
                                  "{\"start\":\{started},\"seed\":\{gameSeed},\"how\":\"\{how}\"}".toBytes());
       historyAsked = true;
@@ -1505,7 +1678,8 @@ export async i32 main(Page page) {
       }
       if (!over && k >= 0) {
         i32 span = ps.len() < NEARBY ? ps.len() : NEARBY;
-        string how = "\"hint\":\{hint},\"input\":\"\{aimedByFinger ? "touch" : "mouse"}\",\"step\":\{cycle % span}";
+        string how = "\"hint\":\{hint},\"input\":\"\{aimedByFinger ? "touch" : "mouse"}\",\"step\":\{cycle % span}"
+                   + ",\"level\":\{timerOn ? timerLevel : -1},\"limit\":\{timerOn ? whole(timerLimit) : 0},\"lives\":\{timerOn ? lives : 0}";
         Move m = Move(moves.len() + 1, board, colours, piece, ps, cs, q, la, k, page.now() - shownAt, how, sharing, false, 0, 0.0, 0);
         moves.push(m);
         if (pending < 0) { pending = moves.len() - 1; }
@@ -1548,7 +1722,7 @@ export async i32 main(Page page) {
       accuracyDd.text(judgedCount == 0 ? "—" : "\{whole(100.0 * (bestCount as f64) / (judgedCount as f64))}%");
       if (over) {
         bool cleared = board.linesCleared >= 130;
-        overLine.text((cleared ? "Finished all 130 lines" : "Topped out after \{moves.len()} pieces")
+        overLine.text((cleared ? "Finished all 130 lines" : (outOfTime ? "Out of time" : "Topped out") + " after \{moves.len()} \{moves.len() == 1 ? "piece" : "pieces"}")
                       + " — final score \{thousands(board.score)}.");
       }
     }
