@@ -5,7 +5,7 @@
 #     sh deploy/build.sh
 #
 # The server is a project of its own (server/wac.json5) that builds with the wac this repository is worked with,
-# `~/.wac/bin/wac`, or `$WAC` when set; it must be the wac at the commit server/wac.json5 pins (3e430f3).
+# `~/.wac/bin/wac`, or `$WAC` when set; it must be the wac at the commit server/wac.json5 pins (aaef775).
 set -eu
 cd "$(dirname "$0")/.."
 . "$HOME/.wac/env"

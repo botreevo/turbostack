@@ -11,8 +11,8 @@ mkdir -p "$out"
 wac run --allow-read --allow-write --allow-run tools/build.wac web/play.wac dist/site-play --title "Tetris, learned from nothing"
 cp dist/site-play/index.html "$out/index.html"
 # The coach carries its model's weights, so the one file works anywhere, and keeps your moves in the browser's own
-# storage, so it is granted files.
-wac run --allow-read --allow-write tools/embed.wac models/self-taught-dual.weights web/dualweights.wac dualWeights
+# storage, so it is granted files. It judges with dist5 (models/README.md), the strongest network of the dual shape.
+wac run --allow-read --allow-write tools/embed.wac models/dist5.weights web/dualweights.wac dualWeights
 wac run --allow-read --allow-write --allow-run tools/build.wac web/coach.wac dist/site-coach --title "turbostack coach" --grant read,write
 cp dist/site-coach/index.html "$out/coach.html"
 wac run --allow-write web/about.wac "$out/about.html"

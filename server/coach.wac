@@ -9,20 +9,30 @@
 // - `DATA_DIR` (`data`): where shared moves are kept.
 // - `ORIGIN`, such as `https://coach.example.org`: the site's own origin. When set, a POST whose `Origin` is anything
 //   else is refused.
+// - `TRUST_PROXY` (0): 1 when the server is reachable only through a reverse proxy that is not on loopback (one in
+//   another container), so that its `X-Forwarded-For` names each visitor for the per-address limits.
 // - `RETENTION_DAYS` (365): how long a game is kept, from when it started.
 // - `MAX_TOTAL_MB` (10240) and `MAX_PLAYER_MB` (20): how much it keeps in all and for one player.
 //
-// **Nothing is kept unless the player chooses to share.** Sharing is off by default; a player who turns it on gets a
-// random 128-bit ID in a cookie (`coach_id`: HttpOnly, Secure, SameSite=Strict), shown to them as their **data code**,
-// with which they can download or delete what is kept from any browser. There are no accounts, names or emails: the ID
-// is all the server knows of a player. It is pseudonymous, not anonymous — the moves of one code are linked — so the
-// page and the about page say so.
+// **Nothing is kept unless the player makes an account.** An account is anonymous: a random 128-bit key in a cookie
+// (`coach_id`: HttpOnly, Secure, SameSite=Strict), shown to the player as their **account key**. There are no emails or
+// passwords; the key is all the server knows of a player, besides the nickname they may give themselves, which is how
+// whoever runs the server tells accounts apart (it is in `profile.json` and in the log). It is
+// pseudonymous, not anonymous — the moves of one account are linked — so the page and the about page say so. With an
+// account, the moves a player makes are shared to help train the coach, their game is saved move by move and resumed on
+// any device, and the games they finish (or leave) make up their history.
 //
-// **On disk** each player's games are `DATA_DIR/players/<h>/<start>-<seed>.jsonl`, where `h` is a hash of the code, not
-// the code: what is on the disk or in a backup does not let anyone read a player's data back through the server. A
-// line is `{"at": <server time>, "move": <the move as the page sent it>}`, and a move number is kept once per game.
-// **A deleted code stays deleted**: its hash goes in `DATA_DIR/deleted/`, so another browser still holding it is told
-// it no longer shares (403), and the code cannot be taken up again.
+// **Another device joins an account** with the key itself, or with a **link code** that a signed-in device asks for
+// (`/api/link-code`): eight letters and digits, good for one use within ten minutes, kept only in memory. Trying codes
+// is limited per address and in all, so guessing one in its ten minutes is hopeless (40 bits).
+//
+// **On disk** each account is `DATA_DIR/players/<h>/`, where `h` is a hash of the key, not the key: what is on the disk
+// or in a backup does not let anyone read a player's data back through the server. In it, each game's shared moves are
+// `<start>-<seed>.jsonl`, a line `{"at": <server time>, "move": <the move as the page sent it>}` and a move number kept
+// once per game; `game.jsonl` is the saved game (a header, then each judged move with its verdict); `history.jsonl` a
+// summary of each game finished or left; `profile.json` the nickname. **A deleted account stays deleted**: its hash goes
+// in `DATA_DIR/deleted/`, so another browser still holding the key is told it is gone (403), and the key cannot be
+// taken up again.
 //
 // **Every state-changing request is a POST with an `x-coach: 1` header**, which a page on another site cannot send
 // without a CORS preflight this server never grants; with `ORIGIN` set, the `Origin` header must match too. Cookies are
@@ -30,8 +40,10 @@
 //
 // **Limits**: a request must arrive within 10 s and is at most 16 KB (a move 8 KB); 256 connections at once; moves at
 // 2 a second (a burst of 20) and 5,000 a day for one player, and requests at 5 a second (a burst of 50) from one
-// address; and the storage limits above. Games older than `RETENTION_DAYS` are deleted once a day. Its log says what
-// was asked and how it was answered, never a code, an address or a body.
+// address, link codes tried at one every 5 s (a burst of 10) from one address and 5 a second in all; and the storage
+// limits above. Games older than `RETENTION_DAYS` are deleted once a day, and so are their lines in the history. Its log
+// says what was asked, how it was answered, and for which account (its directory under `players/` and its nickname);
+// never a key, a link code, an address or a body.
 //
 // One small HTTP/1.1 reader is here rather than imported, because wac's `http` package exports its client and not its
 // server half; it reads one request a connection and answers `Connection: close`, which is all the proxy in front
@@ -58,6 +70,17 @@ static i32 MOVES_A_DAY = 5000;
 /** Requests from one address: per second, and in a burst. */
 static f64 ADDRESS_RATE = 5.0;
 static f64 ADDRESS_BURST = 50.0;
+/** Trying link codes: from one address, and in all. */
+static f64 LINK_RATE = 0.2;
+static f64 LINK_BURST = 10.0;
+static f64 LINKS_RATE = 5.0;
+static f64 LINKS_BURST = 50.0;
+/** How long a link code lasts, and the letters it is made of: no 0, 1, I or O, which are read for each other. */
+static i64 LINK_MS = 10 as i64 * 60000 as i64;
+static string LINK_LETTERS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+/** The longest nickname, in characters and in bytes. */
+static i32 NICKNAME_CHARS = 24;
+static i32 NICKNAME_BYTES = 64;
 /** The earliest game start taken, 2026-01-01, so a move cannot name a game from any time it likes. */
 static i64 EARLIEST_START = 1767225600000 as i64;
 
@@ -85,6 +108,11 @@ struct Config {
   /** When retention last ran, and the number of connections open. */
   i64[] swept;
   i32[] open;
+  /** Link codes not yet used: the key each joins, and when it expires. */
+  Map<string, string> linkKeys;
+  Map<string, i64> linkExpiry;
+  /** Whether every connection comes through a proxy that sets `X-Forwarded-For` (`TRUST_PROXY=1`). */
+  bool trustProxy;
 }
 
 /** A request, as far as this server reads one. */
@@ -316,6 +344,7 @@ async void sweep(Sys sys, Config c, i64 now) {
   if (dirs.isErr()) { return; }
   i32 removed = 0;
   for (string d in dirs.ok()!) {
+    await sweepSaved(sys, c, root + "/" + d, now);
     auto names = await sys.files().readDir(root + "/" + d);
     if (names.isErr()) { continue; }
     i32 left = 0;
@@ -367,6 +396,7 @@ string reason(i32 status) {
   if (status == 404) { return "Not Found"; }
   if (status == 405) { return "Method Not Allowed"; }
   if (status == 408) { return "Request Timeout"; }
+  if (status == 410) { return "Gone"; }
   if (status == 413) { return "Content Too Large"; }
   if (status == 429) { return "Too Many Requests"; }
   if (status == 500) { return "Internal Server Error"; }
@@ -496,6 +526,8 @@ async Response deleteMyData(Sys sys, Config c, Request r) {
   auto names = await sys.files().readDir(dir);
   if (names.isOk()) {
     for (string name in names.ok()!) {
+      // A game's shared moves are `<start>-<seed>.jsonl`; the saved game, history and nickname are not counted as games.
+      if (name.indexOf("-") <= 0) { continue; }
       files++;
       moves += (await lines(sys, dir + "/" + name)).len();
     }
@@ -509,8 +541,291 @@ async Response deleteMyData(Sys sys, Config c, Request r) {
   // What is remembered of moves kept is read again from what is left.
   c.loaded.clear();
   c.kept.clear();
+  // Its link codes go with it.
+  for (string k in c.linkKeys.keys()) { if (c.linkKeys.getOr(k, "") == id) { c.linkExpiry.set(k, 0 as i64); } }
   sys.stderr().write("deleted a player's data: \{files} games\n".toBytes());
   return jsonResponse(200, "{\"deleted\":\{files},\"moves\":\{moves}}", cookies);
+}
+
+// ── Accounts: link codes and nicknames ──────────────────────────────────────────────────────────────────────────────
+
+/** A JSON string literal of `s`. */
+string jsonString(string s) {
+  string digits = "0123456789abcdef";
+  Vec<u8> out = Vec.create();
+  out.push(34 as u8);
+  for (u8 c in s.toBytes()) {
+    i32 x = c as i32;
+    if (x == 34 || x == 92) {
+      out.push(92 as u8);
+      out.push(c);
+    } else if (x < 32) {
+      for (u8 e in ("\\u00" + digits.slice(x >> 4, (x >> 4) + 1) + digits.slice(x & 15, (x & 15) + 1)).toBytes()) { out.push(e); }
+    } else {
+      out.push(c);
+    }
+  }
+  out.push(34 as u8);
+  return string.fromBytes(out.toArray());
+}
+
+/** A link code as given, in capitals without its dashes or spaces; "" when it is not one. */
+string normalLink(string s) {
+  u8[] b = s.toBytes();
+  string out = "";
+  for (i32 i = 0; i < b.len(); i++) {
+    i32 x = b[i] as i32;
+    if (x == 45 || x == 32) { continue; }
+    if (x >= 97 && x <= 122) { x = x - 32; }
+    string ch = string.fromBytes([x as~ u8]);
+    if (LINK_LETTERS.indexOf(ch) < 0) { return ""; }
+    out += ch;
+  }
+  return out.len() == 8 ? out : "";
+}
+
+/** A new link code for `id`, good for one use within `LINK_MS`; codes past their time are forgotten as it is made. */
+async string newLink(Sys sys, Config c, string id, i64 now) {
+  if (c.linkExpiry.len() > 1000) {
+    Map<string, i64> live = Map.create(hashString, stringEq);
+    Map<string, string> keys = Map.create(hashString, stringEq);
+    for (string k in c.linkExpiry.keys()) {
+      if (c.linkExpiry.getOr(k, 0 as i64) > now) {
+        live.set(k, c.linkExpiry.getOr(k, 0 as i64));
+        keys.set(k, c.linkKeys.getOr(k, ""));
+      }
+    }
+    c.linkExpiry = live;
+    c.linkKeys = keys;
+  }
+  string code = "";
+  while (code.len() == 0 || c.linkKeys.has(code)) {
+    // 256 is a multiple of 32, so each letter is equally likely.
+    u8[] b = (await sys.random().bytes(8)).unwrap();
+    code = "";
+    for (i32 i = 0; i < 8; i++) {
+      i32 x = (b[i] as i32) % 32;
+      code += LINK_LETTERS.slice(x, x + 1);
+    }
+  }
+  c.linkKeys.set(code, id);
+  c.linkExpiry.set(code, now + LINK_MS);
+  return code;
+}
+
+/** The key a link code joins, used up as it is read; "" when there is no such code or it has expired. */
+string takeLink(Config c, string code, i64 now) {
+  if (!c.linkKeys.has(code)) { return ""; }
+  string id = c.linkKeys.getOr(code, "");
+  i64 expires = c.linkExpiry.getOr(code, 0 as i64);
+  c.linkKeys.remove(code);
+  c.linkExpiry.remove(code);
+  return expires > now ? id : "";
+}
+
+/**
+ * A nickname as given, trimmed: at most `NICKNAME_CHARS` characters, with no control characters and none of `"`, `\`,
+ * `<` or `>`, so it can be shown and written anywhere as it is. "" clears it; null when it is not allowed.
+ */
+string? cleanNickname(string s) {
+  string t = trim(s);
+  u8[] b = t.toBytes();
+  if (b.len() > NICKNAME_BYTES) { return null; }
+  i32 chars = 0;
+  for (i32 i = 0; i < b.len(); i++) {
+    i32 x = b[i] as i32;
+    if (x < 32 || x == 127 || x == 34 || x == 92 || x == 60 || x == 62) { return null; }
+    if ((x & 192) != 128) { chars++; }
+  }
+  if (chars > NICKNAME_CHARS) { return null; }
+  return t;
+}
+
+async string nicknameOf(Sys sys, Config c, string id) {
+  auto had = await sys.files().readFile(playerDir(c, id) + "/profile.json");
+  if (had.isErr()) { return ""; }
+  auto parsed = parse(had.ok()!);
+  return parsed.isOk() ? (parsed.ok()!.member("nickname")?.text() ?? "") : "";
+}
+
+/** What the page is told of this browser's account: whether it has one, its key and its nickname. */
+async string meJson(Sys sys, Config c, string id) {
+  if (id.len() == 0) { return "{\"sharing\":false,\"code\":null,\"nickname\":\"\"}"; }
+  return "{\"sharing\":true,\"code\":\"\{shownCode(id)}\",\"nickname\":" + jsonString(await nicknameOf(sys, c, id)) + "}";
+}
+
+/** After writing under a player directory: its size read again, and the total kept up to date. */
+async void resized(Sys sys, Config c, string dir) {
+  i64 before = await usedBy(sys, c, dir);
+  i64 after = await sizeOf(sys, dir);
+  c.used.set(dir, after);
+  c.total[0] = c.total[0] + after - before;
+}
+
+async Response setNickname(Sys sys, Config c, Request r, string id) {
+  auto parsed = parse(r.body);
+  string given = parsed.isOk() ? (parsed.ok()!.member("nickname")?.text() ?? "") : "";
+  string? name = cleanNickname(given);
+  if (parsed.isErr() || name is null) {
+    return text(400, "A nickname is up to \{NICKNAME_CHARS} characters, without quotes, backslashes or angle brackets.");
+  }
+  string dir = playerDir(c, id);
+  if (name!.len() == 0) {
+    await sys.files().remove(dir + "/profile.json", false);
+  } else {
+    await sys.files().mkdir(dir, true);
+    if ((await sys.files().writeFile(dir + "/profile.json", ("{\"nickname\":" + jsonString(name!) + "}\n").toBytes())).isErr()) {
+      return text(500, "The nickname could not be kept.");
+    }
+  }
+  await resized(sys, c, dir);
+  sys.stderr().write("nickname: \{hashed(id)} is now \"\{name!}\"\n".toBytes());
+  return jsonResponse(200, "{\"nickname\":" + jsonString(name!) + "}", string[]());
+}
+
+// ── A player's saved game and history ─────────────────────────────────────────────────────────────────────────────
+
+/** Whether the header line of a saved game names this game. */
+bool sameGame(string header, i64 start, i64 seed) {
+  auto h = parse(header.toBytes());
+  return h.isOk() && wholeOf(h.ok()!.member("start")) == start && wholeOf(h.ok()!.member("seed")) == seed;
+}
+
+/**
+ * The game's summary, from its header and moves, added to the player's history; the game is then no longer theirs to
+ * resume. `how` is `cleared` (all 130 lines), `topped` (built into the red zone, or nowhere to go) or `unfinished`.
+ */
+async void archive(Sys sys, Config c, string dir, string[] rows, string how, i64 now) {
+  auto h = parse(rows[0].toBytes());
+  i64 start = h.isOk() ? wholeOf(h.ok()!.member("start")) : 0 as i64;
+  i64 seed = h.isOk() ? wholeOf(h.ok()!.member("seed")) : 0 as i64;
+  i32 best = 0;
+  f64 lost = 0.0;
+  i64 score = 0 as i64;
+  i64 cleared = 0 as i64;
+  i64 tetrises = 0 as i64;
+  // The three costliest moves, by number.
+  i32[] worst = [0, 0, 0];
+  f64[] worstLoss = [0.0 - 1.0, 0.0 - 1.0, 0.0 - 1.0];
+  for (i32 i = 1; i < rows.len(); i++) {
+    auto m = parse(rows[i].toBytes());
+    if (m.isErr()) { continue; }
+    JsonValue v = m.ok()!;
+    if (wholeOf(v.member("choice")) == wholeOf(v.member("best"))) { best++; }
+    f64 loss = v.member("loss")?.number() ?? 0.0;
+    if (!(loss >= 0.0)) { loss = 0.0; }
+    lost += loss;
+    score = wholeOf(v.member("score"));
+    cleared = wholeOf(v.member("lines"));
+    tetrises = wholeOf(v.member("tetrises"));
+    for (i32 k = 0; k < 3; k++) {
+      if (loss > worstLoss[k]) {
+        for (i32 j = 2; j > k; j--) { worst[j] = worst[j - 1]; worstLoss[j] = worstLoss[j - 1]; }
+        worst[k] = i;
+        worstLoss[k] = loss;
+        break;
+      }
+    }
+  }
+  string costliest = "";
+  for (i32 k = 0; k < 3; k++) { if (worstLoss[k] > 0.0) { costliest += (costliest.len() > 0 ? "," : "") + "\{worst[k]}"; } }
+  string line = "{\"start\":\{start},\"seed\":\{seed},\"end\":\{now},\"how\":" + jsonString(how)
+              + ",\"pieces\":\{rows.len() - 1},\"score\":\{score},\"lines\":\{cleared},\"tetrises\":\{tetrises}"
+              + ",\"best\":\{best},\"lost\":\{lost as~ i64},\"costliest\":[" + costliest + "]}\n";
+  auto out = await sys.files().openAppend(dir + "/history.jsonl");
+  if (out.isOk()) {
+    out.ok()!.write(line.toBytes());
+    out.ok()!.close();
+  }
+  await sys.files().remove(dir + "/game.jsonl", false);
+}
+
+/**
+ * One judged move of the player's game, kept so it can be resumed on any device. The first move of a game starts it,
+ * putting any other game they had going into their history as unfinished; after that only the next move is taken, and
+ * a move again that is already kept. A move that disagrees with what is kept — the game went on elsewhere — is 409,
+ * and a move of a game the server never saw start (one begun before the account was) is 404, and not kept.
+ */
+async Response gameMove(Sys sys, Config c, Request r, string id, i64 now) {
+  if (r.body.len() > MAX_MOVE) { return text(413, "A move is at most \{MAX_MOVE} bytes."); }
+  if (!take(c, "game " + id, MOVE_RATE, MOVE_BURST, now)) { return text(429, "Moves are arriving too fast."); }
+  auto parsed = parse(r.body);
+  if (parsed.isErr() || parsed.ok()!.object() is null) { return text(400, "A move is one JSON object."); }
+  JsonValue mv = parsed.ok()!;
+  i64 start = wholeOf(mv.member("start"));
+  i64 seed = wholeOf(mv.member("seed"));
+  i64 number = wholeOf(mv.member("move"));
+  i64 choice = wholeOf(mv.member("choice"));
+  if (start < EARLIEST_START || start > now + DAY_MS || seed < 0 as i64 || number < 1 as i64 || choice < 0 as i64) {
+    return text(400, "A move names its game's start and seed, its number and its choice.");
+  }
+  string dir = playerDir(c, id);
+  string path = dir + "/game.jsonl";
+  string line = withoutNewlines(string.fromBytes(r.body));
+  i64 used = await usedBy(sys, c, dir);
+  if (used + (line.len() as i64) + (200 as i64) > c.maxPlayer || c.total[0] + (line.len() as i64) > c.maxTotal) {
+    return text(503, "The server keeps no more for this account.");
+  }
+  string[] rows = await lines(sys, path);
+  if (rows.len() == 0 || !sameGame(rows[0], start, seed)) {
+    if (number != 1 as i64) {
+      return rows.len() > 0 ? text(409, "Another game is saved for this account.") : text(404, "This game was not saved from its start.");
+    }
+    if (rows.len() > 0) { await archive(sys, c, dir, rows, "unfinished", now); }
+    await sys.files().mkdir(dir, true);
+    string header = "{\"start\":\{start},\"seed\":\{seed},\"at\":\{now}}";
+    await sys.files().writeFile(path, (header + "\n" + line + "\n").toBytes());
+    await resized(sys, c, dir);
+    return empty(string[]());
+  }
+  i64 count = (rows.len() - 1) as i64;
+  if (number <= count) {
+    auto had = parse(rows[number as~ i32].toBytes());
+    bool same = had.isOk() && wholeOf(had.ok()!.member("choice")) == choice;
+    return same ? empty(string[]()) : text(409, "This game went on elsewhere.");
+  }
+  if (number != count + (1 as i64)) { return text(409, "A move before this one is missing."); }
+  auto out = await sys.files().openAppend(path);
+  if (out.isErr()) { return text(500, "The move could not be kept."); }
+  out.ok()!.write((line + "\n").toBytes());
+  out.ok()!.close();
+  await resized(sys, c, dir);
+  return empty(string[]());
+}
+
+/** The end of the saved game: `{"start", "seed", "how"}`, and it goes to the history. */
+async Response gameEnd(Sys sys, Config c, Request r, string id, i64 now) {
+  auto parsed = parse(r.body);
+  if (parsed.isErr()) { return text(400, "The end of a game is one JSON object."); }
+  string how = parsed.ok()!.member("how")?.text() ?? "";
+  if (how != "cleared" && how != "topped" && how != "unfinished") { return text(400, "how is cleared, topped or unfinished."); }
+  string dir = playerDir(c, id);
+  string[] rows = await lines(sys, dir + "/game.jsonl");
+  if (rows.len() == 0 || !sameGame(rows[0], wholeOf(parsed.ok()!.member("start")), wholeOf(parsed.ok()!.member("seed")))) {
+    return text(404, "That game is not the one saved.");
+  }
+  await archive(sys, c, dir, rows, how, now);
+  await resized(sys, c, dir);
+  return empty(string[]());
+}
+
+/** The saved game and the history drop what is past retention, as the games' own files do. */
+async void sweepSaved(Sys sys, Config c, string dir, i64 now) {
+  string[] game = await lines(sys, dir + "/game.jsonl");
+  if (game.len() > 0) {
+    auto h = parse(game[0].toBytes());
+    if (h.isErr() || wholeOf(h.ok()!.member("start")) + c.retentionMs < now) { await sys.files().remove(dir + "/game.jsonl", false); }
+  }
+  string[] history = await lines(sys, dir + "/history.jsonl");
+  string kept = "";
+  i32 dropped = 0;
+  for (string row in history) {
+    auto h = parse(row.toBytes());
+    if (h.isOk() && wholeOf(h.ok()!.member("start")) + c.retentionMs >= now) { kept += row + "\n"; } else { dropped++; }
+  }
+  if (dropped == 0) { return; }
+  if (kept.len() == 0) { await sys.files().remove(dir + "/history.jsonl", false); }
+  else { await sys.files().writeFile(dir + "/history.jsonl", kept.toBytes()); }
 }
 
 // ── Routes ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -536,10 +851,20 @@ async Response handle(Sys sys, Config c, Request r) {
     if (r.path == "/api/me") {
       string id = cookieId(r);
       if (id.len() > 0 && await deleted(sys, c, id)) {
-        return jsonResponse(200, "{\"sharing\":false,\"code\":null}", [setId("", 0 as i64)]);
+        return jsonResponse(200, await meJson(sys, c, ""), [setId("", 0 as i64)]);
       }
-      return jsonResponse(200, id.len() > 0 ? "{\"sharing\":true,\"code\":\"\{shownCode(id)}\"}" : "{\"sharing\":false,\"code\":null}",
-                          string[]());
+      return jsonResponse(200, await meJson(sys, c, id), string[]());
+    }
+    if (r.path == "/api/game" || r.path == "/api/history") {
+      string id = cookieId(r);
+      if (id.len() == 0 || await deleted(sys, c, id)) { return text(403, "This browser has no account."); }
+      string dir = playerDir(c, id);
+      // The server's clock first in the history, so the page can say how long ago each game was.
+      string body = r.path == "/api/history" ? "{\"now\":\{now}}\n" : "";
+      string[] rows = await lines(sys, dir + (r.path == "/api/game" ? "/game.jsonl" : "/history.jsonl"));
+      if (rows.len() == 0 && r.path == "/api/game") { return empty(string[]()); }
+      for (string row in rows) { body += row + "\n"; }
+      return Response(200, "application/x-ndjson", body.toBytes(), string[]());
     }
     return text(404, "Not found.");
   }
@@ -556,11 +881,33 @@ async Response handle(Sys sys, Config c, Request r) {
   }
   if (r.path == "/api/unshare") { return empty([setId("", 0 as i64)]); }
   if (r.path == "/api/code") {
+    // An account key, or a link code from a device signed in to the account: either way this browser joins it.
+    if (!take(c, "link " + r.address, LINK_RATE, LINK_BURST, now) || !take(c, "links", LINKS_RATE, LINKS_BURST, now)) {
+      return text(429, "Too many codes tried: wait a minute.");
+    }
     auto parsed = parse(r.body);
-    string id = parsed.isOk() ? normalCode(parsed.ok()!.member("code")?.text() ?? "") : "";
-    if (id.len() == 0) { return text(400, "A data code is 32 hexadecimal digits."); }
-    if (await deleted(sys, c, id)) { return text(400, "This code's data was deleted: start sharing again for a new code."); }
-    return jsonResponse(200, "{\"code\":\"\{shownCode(id)}\"}", [setId(id, ID_SECONDS)]);
+    string given = parsed.isOk() ? (parsed.ok()!.member("code")?.text() ?? "") : "";
+    string id = normalCode(given);
+    string link = id.len() == 0 ? normalLink(given) : "";
+    if (link.len() > 0) {
+      id = takeLink(c, link, now);
+      if (id.len() == 0) { return text(404, "That link code is not one, or it has been used or has expired."); }
+    }
+    if (id.len() == 0) { return text(400, "An account key is 32 letters and digits; a link code is 8."); }
+    if (await deleted(sys, c, id)) { return text(410, "This account was deleted."); }
+    return jsonResponse(200, await meJson(sys, c, id), [setId(id, ID_SECONDS)]);
+  }
+  if (r.path == "/api/link-code" || r.path == "/api/nickname" || r.path == "/api/game/move" || r.path == "/api/game/end") {
+    string id = cookieId(r);
+    if (id.len() == 0) { return text(403, "This browser has no account."); }
+    if (await deleted(sys, c, id)) { return Response(403, "text/plain; charset=utf-8", "This account was deleted.".toBytes(), [setId("", 0 as i64)]); }
+    if (r.path == "/api/link-code") {
+      string code = await newLink(sys, c, id, now);
+      return jsonResponse(200, "{\"link\":\"\{code.slice(0, 4)}-\{code.slice(4, 8)}\",\"minutes\":\{LINK_MS / 60000 as i64}}", string[]());
+    }
+    if (r.path == "/api/nickname") { return await setNickname(sys, c, r, id); }
+    if (r.path == "/api/game/move") { return await gameMove(sys, c, r, id, now); }
+    return await gameEnd(sys, c, r, id, now);
   }
   if (r.path == "/api/my-data") { return await myData(sys, c, r); }
   if (r.path == "/api/delete-my-data") { return await deleteMyData(sys, c, r); }
@@ -570,7 +917,7 @@ async Response handle(Sys sys, Config c, Request r) {
 // ── HTTP ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** One request off `sock` by `deadline`, or a status to refuse it with: 408 late, 413 too large, 400 not HTTP. */
-async Result<Request, i32> readRequest(Sys sys, Socket sock, i64 deadline) {
+async Result<Request, i32> readRequest(Sys sys, Socket sock, i64 deadline, bool trustProxy) {
   u8[] got = u8[]();
   i32 end = -1;
   i32 length = 0;
@@ -624,8 +971,9 @@ async Result<Request, i32> readRequest(Sys sys, Socket sock, i64 deadline) {
   Request req = Request(first.slice(0, s1), q < 0 ? target : target.slice(0, q), headers.toArray(),
                         part(got, end + 4, end + 4 + length), sock.peer);
   // Through the proxy on this machine, the address is the last one it added to `X-Forwarded-For`, which a client
-  // cannot forge: anything earlier in the list is the client's own say.
-  if (sock.fromLoopback()) {
+  // cannot forge: anything earlier in the list is the client's own say. In a container behind a proxy in another one,
+  // the proxy is not on loopback, and `TRUST_PROXY=1` says every connection is from it.
+  if (sock.fromLoopback() || trustProxy) {
     string forwarded = header(req, "x-forwarded-for");
     string last = forwarded;
     i32 comma = last.indexOf(",");
@@ -639,9 +987,28 @@ async Result<Request, i32> readRequest(Sys sys, Socket sock, i64 deadline) {
   return Result.Ok(req);
 }
 
+/**
+ * Which account a request was for, for the log: ` <h> "<nickname>"`, the account's directory under `players/` and its
+ * nickname, so whoever runs the server can tell accounts apart. The account is the cookie's, or the one the response
+ * signs this browser in to; "" when there is none. Never the key itself.
+ */
+async string whoseLog(Sys sys, Config c, Request r, Response res) {
+  string id = cookieId(r);
+  for (string h in res.headers) {
+    if (startsWith(h, "Set-Cookie: coach_id=")) {
+      string rest = h.slice(21, h.len());
+      i32 semi = rest.indexOf(";");
+      id = normalCode(semi < 0 ? rest : rest.slice(0, semi));
+    }
+  }
+  if (id.len() == 0) { return ""; }
+  string nickname = await nicknameOf(sys, c, id);
+  return " \{hashed(id)}" + (nickname.len() > 0 ? " \"\{nickname}\"" : "");
+}
+
 async void connection(Sys sys, Config c, Socket sock) {
   i64 start = (await sys.clock().nowMillis()).unwrap();
-  auto got = await readRequest(sys, sock, start + REQUEST_MS as i64);
+  auto got = await readRequest(sys, sock, start + REQUEST_MS as i64, c.trustProxy);
   if (got.isErr()) {
     await sock.send(written(text(got.err()!, reason(got.err()!) + ".")));
     sys.stderr().write("\{got.err()!} (unread)\n".toBytes());
@@ -650,7 +1017,7 @@ async void connection(Sys sys, Config c, Socket sock) {
     Response res = await handle(sys, c, r);
     if (r.method == "HEAD") { res.body = u8[](); }
     await sock.send(written(res));
-    sys.stderr().write("\{res.status} \{r.method} \{r.path}\n".toBytes());
+    sys.stderr().write("\{res.status} \{r.method} \{r.path}\{await whoseLog(sys, c, r, res)}\n".toBytes());
   }
   sock.close();
   c.open[0] = c.open[0] - 1;
@@ -686,11 +1053,13 @@ export async i32 main(Sys sys) {
   }
   string origin = await env(sys, "ORIGIN", "");
   while (origin.len() > 0 && origin.slice(origin.len() - 1, origin.len()) == "/") { origin = origin.slice(0, origin.len() - 1); }
+  bool trustProxy = (await env(sys, "TRUST_PROXY", "0")) == "1";
   i64 mb = 1048576 as i64;
   Config c = Config(await env(sys, "DATA_DIR", "data"), origin, days * DAY_MS, totalMb * mb, playerMb * mb, page.ok()!, about,
                     i64[].filled(1, 0 as i64), Map.create(hashString, stringEq), Map.create(hashString, stringEq),
                     Map.create(hashString, stringEq), Map.create(hashString, stringEq), Map.create(hashString, stringEq),
-                    Map.create(hashString, stringEq), i64[].filled(1, 0 as i64), i64[].filled(1, 0 as i64), i32[].filled(1, 0));
+                    Map.create(hashString, stringEq), i64[].filled(1, 0 as i64), i64[].filled(1, 0 as i64), i32[].filled(1, 0),
+                    Map.create(hashString, stringEq), Map.create(hashString, stringEq), trustProxy);
   auto made = await sys.files().mkdir(c.dataDir + "/players", true);
   if (made.isOk()) { made = await sys.files().mkdir(c.dataDir + "/deleted", true); }
   if (made.isErr()) {
