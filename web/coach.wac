@@ -8,10 +8,10 @@
 // **Choosing a placement.** The game is placements, not falling pieces, so there is no gravity and no clock: the ghost
 // is the legal placement whose cells' centre is nearest the pointer, and pointing under an overhang finds the tucks
 // there. Shift or the wheel steps through the next-nearest; a click or Space drops it. A finger moves the aim rather
-// than being it: each piece's aim starts at the bottom centre, a drag from anywhere on the board moves it by as much as
-// the finger moves, and lifting leaves it there, so the finger never hides the ghost; a tap anywhere on the board (or
-// the Drop button) places it. The aim is
-// drawn as a point with a faint line to the ghost's centre, for the mouse too.
+// than being it: the aim starts at the bottom centre, a drag from anywhere on the board moves it by as much as the
+// finger moves, and it stays where it is left, from piece to piece, so the finger never hides the ghost; a tap anywhere
+// on the board (or the Drop button) places it. The aim is drawn as a point with a faint line to the ghost's centre, for
+// the mouse too.
 //
 // **The judge** is the dual network (`models/dist5.weights`, the strongest of its shape) looking one piece ahead: the
 // three placements it values most greedily, and yours, each valued as the mean over the seven pieces that could come
@@ -80,7 +80,7 @@ static i32 ROWS = 19;
 /** The red of the line under the red zone, and of a ghost that would end the game. */
 static i32 ENDING = 0xe5534b;
 
-/** Where each piece's aim starts for a finger, in rows and columns: the middle of the bottom row. */
+/** Where the aim starts, before anything has moved it, in rows and columns: the middle of the bottom row. */
 static f64 START_I = 19.5;
 static f64 START_J = 5.0;
 
@@ -1052,7 +1052,9 @@ export async i32 main(Page page) {
   f64 aimJ0 = 0.0;
   f64 fingerAt = 0.0;
   // A touch shorter than this is a tap, however far it moved; longer, it is a drag.
-  f64 TAP_MS = 250.0;
+  f64 TAP_MS = 160.0;
+  // A finger moved since the aim last followed it: the aim follows once a frame, to the newest position only.
+  bool fingerMoved = false;
   bool draggedEver = false;
   bool draggedNow = false;
   // The ghost stepped to another of the nearest, by Shift, the wheel or Next: a tick.
@@ -1087,8 +1089,9 @@ export async i32 main(Page page) {
       aimedByFinger = true;
       fingerX = e.x as f64;
       fingerY = e.y as f64;
-      // The aim follows at once, optimistically: if the touch turns out to be a tap, it is put back when the finger lifts.
-      fingerAim();
+      // The aim follows optimistically, at the next frame: if the touch turns out to be a tap, it is put back when the
+      // finger lifts. Positions that arrive between frames only overwrite one another.
+      fingerMoved = true;
       return;
     }
     if (!mouseDown) { mousePointer = e.pointer; }
@@ -1133,6 +1136,7 @@ export async i32 main(Page page) {
       // the aim, which followed the finger meanwhile, goes back to where the tap began before the piece is placed, and
       // only a drag (one that moved the aim) retires the hint.
       bool tapped = page.now() - fingerAt < TAP_MS;
+      if (fingerMoved) { fingerMoved = false; fingerAim(); }
       placeHeld = false;
       if (tapped) {
         aim(aimI0, aimJ0);
@@ -1434,16 +1438,8 @@ export async i32 main(Page page) {
           centres[2 * k + 1] = c[1];
         }
         cycle = 0;
-        // A finger's aim starts each piece at the bottom centre; so does any aim before the mouse has moved.
-        if (aimedByFinger || mousePointer == -2) {
-          aim(START_I, START_J);
-          placeI = START_I;
-          placeJ = START_J;
-          aimI0 = START_I;
-          aimJ0 = START_J;
-          fingerX0 = fingerX;
-          fingerY0 = fingerY;
-        }
+        // The aim starts the first piece at the bottom centre, and stays where it was left for each piece after.
+        if (aimI < -50.0) { aim(START_I, START_J); }
         shownAt = page.now();
         timerLimit = pieceMs(timerLevel, board.maxHeight());
         timerLeft = timerLimit;
@@ -1509,6 +1505,10 @@ export async i32 main(Page page) {
     if (flashedAt >= 0.0 && now - flashedAt > 700.0) {
       flashedAt = -1.0;
       canvas.attr("class", "board");
+    }
+    if (fingerMoved) {
+      fingerMoved = false;
+      if (finger != -2) { fingerAim(); }
     }
     // A touch that has outlasted a tap: from now on the placement follows the aim.
     if (placeHeld && finger != -2 && page.now() - fingerAt >= TAP_MS) {
