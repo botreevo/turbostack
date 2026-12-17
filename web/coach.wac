@@ -1033,6 +1033,11 @@ export async i32 main(Page page) {
   i32 cycle = 0;
   f64 cycleI = -100.0;
   f64 cycleJ = -100.0;
+  // Where the placement is chosen from: the aim, except while a touch is still short enough to be a tap, when the aim
+  // follows the finger but the placement stays where the touch began (`placeHeld`).
+  f64 placeI = -100.0;
+  f64 placeJ = -100.0;
+  bool placeHeld = false;
   // A mouse is the pointer heard moving with nothing pressed; a finger is first heard pressing.
   i32 mousePointer = -2;
   bool mouseDown = false;
@@ -1046,6 +1051,8 @@ export async i32 main(Page page) {
   f64 aimI0 = 0.0;
   f64 aimJ0 = 0.0;
   f64 fingerAt = 0.0;
+  // A touch shorter than this is a tap, however far it moved; longer, it is a drag.
+  f64 TAP_MS = 250.0;
   bool draggedEver = false;
   bool draggedNow = false;
   // The ghost stepped to another of the nearest, by Shift, the wheel or Next: a tick.
@@ -1054,6 +1061,10 @@ export async i32 main(Page page) {
   fn<void(f64, f64)> aim = (f64 i, f64 j) => {
     aimI = i;
     aimJ = j;
+    dirty = true;
+    if (placeHeld) { return; }
+    placeI = i;
+    placeJ = j;
     f64 di = i - cycleI;
     f64 dj = j - cycleJ;
     if (di * di + dj * dj > 0.25) {
@@ -1061,7 +1072,6 @@ export async i32 main(Page page) {
       cycleI = i;
       cycleJ = j;
     }
-    dirty = true;
   };
   f64 cellPx = CELL as f64;
   // The finger's aim: where it was when the finger went down, moved as far as the finger has, kept on the board.
@@ -1077,9 +1087,7 @@ export async i32 main(Page page) {
       aimedByFinger = true;
       fingerX = e.x as f64;
       fingerY = e.y as f64;
-      if (!draggedEver && (fingerX - fingerX0) * (fingerX - fingerX0) + (fingerY - fingerY0) * (fingerY - fingerY0) > 0.25 * cellPx * cellPx) {
-        draggedNow = true;
-      }
+      // The aim follows at once, optimistically: if the touch turns out to be a tap, it is put back when the finger lifts.
       fingerAim();
       return;
     }
@@ -1102,6 +1110,7 @@ export async i32 main(Page page) {
       fingerX0 = e.x as f64;
       fingerY0 = e.y as f64;
       fingerAt = page.now();
+      placeHeld = true;
       fingerX = fingerX0;
       fingerY = fingerY0;
       if (aimI < -50.0) {
@@ -1120,18 +1129,25 @@ export async i32 main(Page page) {
     }
     if (e.pointer == finger) {
       finger = -2;
-      // **A tap places the piece**: down and up within 350 ms, having moved under a third of a cell. The
-      // aim goes back to where the tap began, so the small slip of a tap cannot change the placement it confirms.
-      f64 dx = fingerX - fingerX0;
-      f64 dy = fingerY - fingerY0;
-      if (dx * dx + dy * dy < cellPx * cellPx / 9.0 && page.now() - fingerAt < 350.0) {
+      // **A tap places the piece**: a touch shorter than `TAP_MS`, judged by its length alone. It is never also a drag:
+      // the aim, which followed the finger meanwhile, goes back to where the tap began before the piece is placed, and
+      // only a drag (one that moved the aim) retires the hint.
+      bool tapped = page.now() - fingerAt < TAP_MS;
+      placeHeld = false;
+      if (tapped) {
         aim(aimI0, aimJ0);
         dropAsked = true;
+      } else if (!draggedEver && (aimI - aimI0) * (aimI - aimI0) + (aimJ - aimJ0) * (aimJ - aimJ0) > 0.04) {
+        draggedNow = true;
       }
     }
   });
   canvas.on("pointercancel", Listen.none(), (ElementEvent e) => {
-    if (e.pointer == finger) { finger = -2; }
+    if (e.pointer == finger) {
+      finger = -2;
+      placeHeld = false;
+      aim(aimI, aimJ);
+    }
     mouseDown = false;
   });
   canvas.on("wheel", Listen.all(), (ElementEvent e) => {
@@ -1307,8 +1323,8 @@ export async i32 main(Page page) {
   i32 gameSeed = 0;
 
   fn<i32()> hovered = () => {
-    if (ps.len() == 0 || aimI < -50.0) { return -1; }
-    i32[] order = nearestOrder(centres, aimI, aimJ);
+    if (ps.len() == 0 || placeI < -50.0) { return -1; }
+    i32[] order = nearestOrder(centres, placeI, placeJ);
     i32 span = order.len() < NEARBY ? order.len() : NEARBY;
     return order[cycle % span];
   };
@@ -1421,6 +1437,8 @@ export async i32 main(Page page) {
         // A finger's aim starts each piece at the bottom centre; so does any aim before the mouse has moved.
         if (aimedByFinger || mousePointer == -2) {
           aim(START_I, START_J);
+          placeI = START_I;
+          placeJ = START_J;
           aimI0 = START_I;
           aimJ0 = START_J;
           fingerX0 = fingerX;
@@ -1491,6 +1509,11 @@ export async i32 main(Page page) {
     if (flashedAt >= 0.0 && now - flashedAt > 700.0) {
       flashedAt = -1.0;
       canvas.attr("class", "board");
+    }
+    // A touch that has outlasted a tap: from now on the placement follows the aim.
+    if (placeHeld && finger != -2 && page.now() - fingerAt >= TAP_MS) {
+      placeHeld = false;
+      aim(aimI, aimJ);
     }
     if (draggedNow) {
       draggedNow = false;
