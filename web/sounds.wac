@@ -149,6 +149,21 @@ export f64[] fall() {
   return out;
 }
 
+/** A win: a quick run up through C major, a turn on the top, and the whole chord ringing under a high bell. */
+export f64[] win() {
+  f64[] out = silence(1.9);
+  i32[] run = [67, 72, 76, 79];
+  for (i32 k = 0; k < run.len(); k++) { note(out, 0.09 * (k as f64), 0.3, hz(run[k]), 0.2, 1, 0.004, 9.0); }
+  note(out, 0.36, 0.16, hz(81), 0.18, 1, 0.004, 10.0);
+  note(out, 0.45, 0.16, hz(79), 0.18, 1, 0.004, 10.0);
+  f64 at = 0.56;
+  for (i32 s in [60, 64, 67, 72, 76]) { note(out, at, 1.9 - at, hz(s), 0.1, 1, 0.01, 2.2); }
+  note(out, at, 1.9 - at, hz(48), 0.16, 0, 0.01, 2.0);
+  note(out, at, 1.2, hz(84), 0.13, 2, 0.002, 3.0);
+  note(out, at + 0.12, 1.1, hz(91), 0.09, 2, 0.002, 3.5);
+  return out;
+}
+
 /** The loop: eight bars, A minor, F, C, G, twice. */
 export f64[] music() {
   f64 beat = 60.0 / 96.0;
