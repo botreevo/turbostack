@@ -1,0 +1,110 @@
+// The WebSocket handshake and frames, against RFC 6455's own examples.
+
+import { Check } from "./check.wac";
+import { BAD, GOT, MORE, OP_CLOSE, OP_PING, OP_TEXT, Parsed, Reader, acceptKey, base64, closeFrame, frame, textFrame, validKey } from "../server/ws.wac";
+
+export string test_the_accept_key_is_the_rfcs() {
+  Check t = Check.create();
+  // RFC 6455 §1.3.
+  t.ok(acceptKey("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", acceptKey("dGhlIHNhbXBsZSBub25jZQ=="));
+  t.ok(validKey("dGhlIHNhbXBsZSBub25jZQ=="), "the sample key is one");
+  t.ok(!validKey("dGhlIHNhbXBsZSBub25jZQ"), "a key without its padding");
+  t.ok(!validKey("dGhlIHNhbXBsZSBub25j\r\n=="), "a key with a line break in it");
+  return t.report();
+}
+
+export string test_base64_pads() {
+  Check t = Check.create();
+  // RFC 4648 §10.
+  t.ok(base64("".toBytes()) == "", "empty");
+  t.ok(base64("f".toBytes()) == "Zg==", base64("f".toBytes()));
+  t.ok(base64("fo".toBytes()) == "Zm8=", base64("fo".toBytes()));
+  t.ok(base64("foo".toBytes()) == "Zm9v", base64("foo".toBytes()));
+  t.ok(base64("foobar".toBytes()) == "Zm9vYmFy", base64("foobar".toBytes()));
+  return t.report();
+}
+
+export string test_a_masked_hello_is_read() {
+  Check t = Check.create();
+  // RFC 6455 §5.7: a single-frame masked text message, "Hello".
+  u8[] hello = [0x81 as u8, 0x85 as u8, 0x37 as u8, 0xfa as u8, 0x21 as u8, 0x3d as u8, 0x7f as u8, 0x9f as u8, 0x4d as u8, 0x51 as u8, 0x58 as u8];
+  Reader r = Reader.create(4096);
+  // A byte at a time: nothing until the last.
+  for (i32 i = 0; i < hello.len(); i++) {
+    t.ok(r.next().state == MORE, "more before byte \{i}");
+    r.push([hello[i]]);
+  }
+  Parsed p = r.next();
+  t.ok(p.state == GOT && p.frame.opcode == OP_TEXT, "a text frame: \{p.state}");
+  t.ok(string.fromBytes(p.frame.payload) == "Hello", string.fromBytes(p.frame.payload));
+  t.ok(r.next().state == MORE && r.buf.len() == 0, "nothing after it");
+  return t.report();
+}
+
+export string test_two_frames_in_one_read_come_apart() {
+  Check t = Check.create();
+  u8[] hello = [0x81 as u8, 0x85 as u8, 0x37 as u8, 0xfa as u8, 0x21 as u8, 0x3d as u8, 0x7f as u8, 0x9f as u8, 0x4d as u8, 0x51 as u8, 0x58 as u8];
+  // A masked ping with no payload.
+  u8[] ping = [0x89 as u8, 0x80 as u8, 1 as u8, 2 as u8, 3 as u8, 4 as u8];
+  Reader r = Reader.create(4096);
+  r.push(hello);
+  r.push(ping);
+  r.push(hello);
+  t.ok(r.next().frame.opcode == OP_TEXT, "first");
+  Parsed p = r.next();
+  t.ok(p.state == GOT && p.frame.opcode == OP_PING && p.frame.payload.len() == 0, "the ping");
+  t.ok(string.fromBytes(r.next().frame.payload) == "Hello", "third");
+  return t.report();
+}
+
+export string test_a_longer_frame_has_two_bytes_of_length() {
+  Check t = Check.create();
+  u8[] head = [0x81 as u8, 0xfe as u8, 0x01 as u8, 0x00 as u8, 9 as u8, 8 as u8, 7 as u8, 6 as u8];
+  Reader r = Reader.create(4096);
+  r.push(head);
+  u8[] body = u8[].filled(256, 0 as u8);
+  for (i32 i = 0; i < 256; i++) { body[i] = ((65 + i % 26) ^ (head[4 + (i & 3)] as i32)) as~ u8; }
+  r.push(body);
+  Parsed p = r.next();
+  t.ok(p.state == GOT && p.frame.payload.len() == 256, "256 bytes: \{p.frame.payload.len()}");
+  t.ok(p.frame.payload[0] == 65 && p.frame.payload[27] == 66, "unmasked");
+  return t.report();
+}
+
+export string test_what_is_not_spoken_is_refused() {
+  Check t = Check.create();
+  Reader unmasked = Reader.create(4096);
+  // RFC 6455 §5.7's unmasked "Hello": fine from a server, not from a client.
+  unmasked.push([0x81 as u8, 0x05 as u8, 0x48 as u8, 0x65 as u8, 0x6c as u8, 0x6c as u8, 0x6f as u8]);
+  t.ok(unmasked.next().state == BAD, "unmasked");
+  Reader fragment = Reader.create(4096);
+  fragment.push([0x01 as u8, 0x83 as u8, 1 as u8, 2 as u8, 3 as u8, 4 as u8, 0 as u8, 0 as u8, 0 as u8]);
+  Parsed f = fragment.next();
+  t.ok(f.state == BAD && f.code == 1003, "a fragment: \{f.code}");
+  Reader big = Reader.create(100);
+  big.push([0x81 as u8, 0xfe as u8, 0x01 as u8, 0x00 as u8]);
+  Parsed b = big.next();
+  t.ok(b.state == BAD && b.code == 1009, "too big: \{b.code}");
+  Reader huge = Reader.create(100);
+  huge.push([0x81 as u8, 0xff as u8]);
+  t.ok(huge.next().code == 1009, "eight bytes of length");
+  Reader reserved = Reader.create(100);
+  reserved.push([0xc1 as u8, 0x80 as u8]);
+  t.ok(reserved.next().code == 1002, "a reserved bit");
+  return t.report();
+}
+
+export string test_frames_are_written_unmasked() {
+  Check t = Check.create();
+  u8[] hello = textFrame("Hello");
+  u8[] want = [0x81 as u8, 0x05 as u8, 0x48 as u8, 0x65 as u8, 0x6c as u8, 0x6c as u8, 0x6f as u8];
+  t.ok(hello.len() == want.len(), "length \{hello.len()}");
+  for (i32 i = 0; i < want.len() && i < hello.len(); i++) { t.ok(hello[i] == want[i], "byte \{i}"); }
+  u8[] long = frame(OP_TEXT, u8[].filled(300, 65 as u8));
+  t.ok(long.len() == 304 && long[1] == 126 && long[2] == 1 && long[3] == 44, "300 bytes");
+  u8[] vast = frame(OP_TEXT, u8[].filled(70000, 65 as u8));
+  t.ok(vast.len() == 70010 && vast[1] == 127 && vast[7] == 1 && vast[8] == 0x11 && vast[9] == 0x70, "70,000 bytes");
+  u8[] close = closeFrame(1000);
+  t.ok(close.len() == 4 && (close[0] as i32) == (128 | OP_CLOSE) && close[2] == 3 && close[3] == 232, "close 1000");
+  return t.report();
+}

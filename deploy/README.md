@@ -34,7 +34,7 @@ with nothing specific to any vendor:
 
 ## How to deploy
 
-The machine that deploys needs this repository, `wac` (`~/.wac/bin/wac`, at the commit `server/wac.json5` pins),
+The machine that deploys needs this repository, `wac` (`~/.wac/bin/wac`, at the commit `wac.json5` pins),
 `node`, `rsync` and `ssh`.
 
 The first time, which also prepares the machine (`setup.sh`: node 22 and Caddy from their own apt repositories, the
@@ -71,13 +71,17 @@ accounts with nicknames: `grep -H . /var/lib/coach/players/*/profile.json`. Cadd
 - Creating an account saves the game as it is played; moves appear under `/var/lib/coach/players/`.
 - "Link another device" gives a link code that signs a second browser in to the same account and picks up the game.
 - "Delete my data" removes the account's files.
+- Rooms: "Room" in the page's mode menu makes a room or joins one by its code; `/#room-CODE` is the invitation and
+  `/watch#CODE` the same room for a television. They need the proxy to pass WebSocket upgrades on `/api/room/`.
+  A match under way lives in the server's memory, so a restart ends it; finished matches are files in
+  `DATA_DIR/matches`. `tools/roombots.mjs` fills a room with scripted players for trying it.
 
 ## Trying it locally
 
 ```sh
 sh tools/site.sh
-cd server && wac update && PORT=8080 DATA_DIR=/tmp/coach-data \
-  wac run --allow-read --allow-write --allow-net --allow-env coach.wac ../dist/site/coach.html ../dist/site/about.html
+wac update && PORT=8080 DATA_DIR=/tmp/coach-data \
+  wac run --allow-read --allow-write --allow-net --allow-env server/coach.wac dist/site/coach.html dist/site/about.html dist/site/watch.html
 ```
 
 Then open `http://localhost:8080/`. Behind a reverse proxy on another host, set `TRUST_PROXY=1` so the server

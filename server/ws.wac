@@ -1,0 +1,153 @@
+// WebSockets, as far as the coach's server speaks them (RFC 6455): the handshake's answer, frames written, and the
+// frames a browser sends read back.
+//
+// **Small on purpose.** A room's messages are a line of JSON each, so a frame is at most `max` bytes of payload and a
+// message is one frame: a fragmented message, which no browser makes of a short one, is refused, as is a frame a
+// client has not masked or one with a reserved bit set. No extensions are offered, so none can be asked of it.
+//
+// Nothing here touches a socket: `Reader` is given the bytes as they arrive and gives frames back, so it is tested
+// with the RFC's own examples (`server/test/ws_test.wac`).
+
+import { crypto.sha1 } from "wac";
+
+export static i32 OP_CONTINUATION = 0;
+export static i32 OP_TEXT = 1;
+export static i32 OP_BINARY = 2;
+export static i32 OP_CLOSE = 8;
+export static i32 OP_PING = 9;
+export static i32 OP_PONG = 10;
+
+/** What a `Reader` has for its caller: a frame, nothing yet, or a reason to close the connection. */
+export static i32 GOT = 0;
+export static i32 MORE = 1;
+export static i32 BAD = 2;
+
+export string base64(u8[] b) {
+  u8[] digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toBytes();
+  u8[] out = u8[].filled(((b.len() + 2) / 3) * 4, 61 as u8);
+  i32 o = 0;
+  for (i32 i = 0; i < b.len(); i += 3) {
+    i32 n = b.len() - i < 3 ? b.len() - i : 3;
+    i32 v = (b[i] as i32) << 16;
+    if (n > 1) { v = v | ((b[i + 1] as i32) << 8); }
+    if (n > 2) { v = v | (b[i + 2] as i32); }
+    out[o] = digits[(v >> 18) & 63];
+    out[o + 1] = digits[(v >> 12) & 63];
+    if (n > 1) { out[o + 2] = digits[(v >> 6) & 63]; }
+    if (n > 2) { out[o + 3] = digits[v & 63]; }
+    o += 4;
+  }
+  return string.fromBytes(out);
+}
+
+/** `Sec-WebSocket-Accept` for a request's `Sec-WebSocket-Key`. */
+export string acceptKey(string key) {
+  return base64(sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toBytes()));
+}
+
+/** Whether a `Sec-WebSocket-Key` is what a browser sends: 16 bytes in base64, 24 characters ending `==`. */
+export bool validKey(string key) {
+  u8[] b = key.toBytes();
+  if (b.len() != 24 || b[22] != 61 || b[23] != 61) { return false; }
+  for (i32 i = 0; i < 22; i++) {
+    i32 x = b[i] as i32;
+    if (!((x >= 65 && x <= 90) || (x >= 97 && x <= 122) || (x >= 48 && x <= 57) || x == 43 || x == 47)) { return false; }
+  }
+  return true;
+}
+
+/** The server's answer to a handshake it accepts. */
+export u8[] handshake(string key) {
+  return ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
+          + acceptKey(key) + "\r\n\r\n").toBytes();
+}
+
+/** One whole frame from the server, which never masks: `opcode` and its payload. */
+export u8[] frame(i32 opcode, u8[] payload) {
+  i32 n = payload.len();
+  i32 head = n < 126 ? 2 : (n < 65536 ? 4 : 10);
+  u8[] out = u8[].filled(head + n, 0 as u8);
+  out[0] = (128 | opcode) as~ u8;
+  if (n < 126) {
+    out[1] = n as~ u8;
+  } else if (n < 65536) {
+    out[1] = 126 as u8;
+    out[2] = (n >> 8) as~ u8;
+    out[3] = (n & 255) as~ u8;
+  } else {
+    out[1] = 127 as u8;
+    for (i32 k = 0; k < 4; k++) { out[6 + k] = ((n >> (24 - 8 * k)) & 255) as~ u8; }
+  }
+  out.copyFrom(payload, 0, head, n);
+  return out;
+}
+
+export u8[] textFrame(string s) { return frame(OP_TEXT, s.toBytes()); }
+
+/** A close frame saying why: a status code, such as 1000 (done), 1002 (not the protocol) or 1009 (too big). */
+export u8[] closeFrame(i32 code) { return frame(OP_CLOSE, [(code >> 8) as~ u8, (code & 255) as~ u8]); }
+
+export struct Frame {
+  i32 opcode;
+  u8[] payload;
+}
+
+export struct Parsed {
+  /** `GOT`, `MORE` or `BAD`. */
+  i32 state;
+  Frame frame;
+  /** For `BAD`: the status to close with. */
+  i32 code;
+}
+
+/** The frames a client sends, from its bytes as they come. */
+export struct Reader {
+  u8[] buf;
+  /** The largest payload taken. */
+  i32 max;
+
+  Reader create(i32 max) { return Reader(u8[](), max); }
+
+  void push(this, u8[] bytes) {
+    u8[] out = u8[].filled(this.buf.len() + bytes.len(), 0 as u8);
+    out.copyFrom(this.buf, 0, 0, this.buf.len());
+    out.copyFrom(bytes, 0, this.buf.len(), bytes.len());
+    this.buf = out;
+  }
+
+  /** The next whole frame, taken off the front of what has arrived. */
+  Parsed next(this) {
+    Frame none = Frame(0, u8[]());
+    u8[] b = this.buf;
+    if (b.len() < 2) { return Parsed(MORE, none, 0); }
+    i32 b0 = b[0] as i32;
+    i32 b1 = b[1] as i32;
+    i32 opcode = b0 & 15;
+    // A reserved bit, an opcode that is none, an unmasked frame, or a fragment: not what this server speaks.
+    if ((b0 & 112) != 0 || (b1 & 128) == 0) { return Parsed(BAD, none, 1002); }
+    if (!(opcode == OP_TEXT || opcode == OP_BINARY || opcode == OP_CLOSE || opcode == OP_PING || opcode == OP_PONG)) {
+      return Parsed(BAD, none, opcode == OP_CONTINUATION ? 1003 : 1002);
+    }
+    if ((b0 & 128) == 0) { return Parsed(BAD, none, opcode >= 8 ? 1002 : 1003); }
+    i32 n = b1 & 127;
+    i32 head = 2;
+    if (opcode >= 8 && n > 125) { return Parsed(BAD, none, 1002); }
+    if (n == 126) {
+      if (b.len() < 4) { return Parsed(MORE, none, 0); }
+      n = ((b[2] as i32) << 8) | (b[3] as i32);
+      head = 4;
+    } else if (n == 127) {
+      // Eight bytes of length: far more than is ever taken, whatever they say.
+      return Parsed(BAD, none, 1009);
+    }
+    if (n > this.max) { return Parsed(BAD, none, 1009); }
+    if (b.len() < head + 4 + n) { return Parsed(MORE, none, 0); }
+    u8[] payload = u8[].filled(n, 0 as u8);
+    for (i32 i = 0; i < n; i++) { payload[i] = ((b[head + 4 + i] as i32) ^ (b[head + (i & 3)] as i32)) as~ u8; }
+    i32 used = head + 4 + n;
+    u8[] rest = u8[].filled(b.len() - used, 0 as u8);
+    rest.copyFrom(b, used, 0, b.len() - used);
+    this.buf = rest;
+    return Parsed(GOT, Frame(opcode, payload), 0);
+  }
+}
