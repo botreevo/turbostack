@@ -43,7 +43,7 @@
 // move records its level, the time it had, the part of that banked, and the lives left.
 //
 // **A match against the AI** (the Mode menu): both play the same pieces, each on their own board, with no timer, and
-// whoever leads by 20 seconds, and keeps that lead for ten seconds running, wins. A lead is measured in time, at the
+// whoever leads by 20 seconds, with at least 8 lines cleared, and keeps that for ten seconds running, wins. A lead is measured in time, at the
 // leader's own pace: it is how long ago the leader's score first passed the trailer's, so it grows by a second a
 // second until the trailer scores. The AI chooses as the judge does, looking a piece ahead from its three best, in a
 // worker of its own so the page never waits for it (`modelWorker`), and places a piece every timer cycle of its NES
@@ -117,6 +117,11 @@ static i32 MAX_LEVEL = 29;
  */
 static f64 LEAD_MS = 20000.0;
 static f64 HOLD_MS = 10000.0;
+/**
+ * The lines a side must have cleared before its lead can win: the AI stacks well enough to sit at no score for a
+ * while, and without this a single cleared early would be a lead it could not answer in time.
+ */
+static i32 WIN_LINES = 8;
 
 /**
  * Frames a row by level: three straight lines, each level taking the highest of them, in place of the NES's table,
@@ -786,15 +791,22 @@ static string STYLE = """
   .endcard .levels button { min-height: 34px; font-size: .82rem; font-weight: 500; padding: 0 8px; background: transparent;
                             color: #e8ecf1; border-color: rgba(232, 236, 241, .3); }
   .endcard .levels.hidden, .endcard .levels button.hidden { display: none; }
-  /* A match: the scores either side of the lead, which fills from the middle towards whoever leads. */
-  .match { width: 100%; max-width: 360px; font-variant-numeric: tabular-nums; }
+  /* A match: the scores either side of the lead, a tug of war: a thin line from the middle towards whoever leads, and
+     a ball at its end, at that player's score when the lead is a winning 20 s. */
+  .match { width: min(360px, calc(100vw - 24px)); font-variant-numeric: tabular-nums; }
   .match.hidden { display: none; }
   /* On a phone, where the board's height is the screen's, a match's board gives up the scores' height above it. */
   @media (max-width: 759px) { .boardcol.vs canvas.board { height: max(270px, min(calc(100svh - 245px), 505px)); } }
   .match .scores { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: .9rem; }
-  .match .leadbar { flex: 1; height: 8px; border-radius: 4px; background: rgba(127, 127, 127, .2); position: relative; overflow: hidden; }
-  .match .leadbar .fill { position: absolute; top: 0; bottom: 0; }
-  .match .leadbar .mid { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: rgba(127, 127, 127, .6); }
+  /* The scores a fixed width each, so the middle of the tug of war stays put as they grow. */
+  .match .scores > span { flex: 0 0 6.2em; white-space: nowrap; }
+  .match .scores > span:last-child { text-align: right; }
+  .match .leadbar { flex: 1; height: 14px; position: relative; margin: 0 7px; }
+  .match .leadbar .track { position: absolute; left: 0; right: 0; top: 6px; height: 2px; border-radius: 1px; background: rgba(127, 127, 127, .25); }
+  .match .leadbar .fill { position: absolute; top: 5px; height: 4px; border-radius: 2px; }
+  .match .leadbar .mid { position: absolute; top: 2px; bottom: 2px; left: 50%; width: 1px; background: rgba(127, 127, 127, .6); }
+  .match .leadbar .ball { position: absolute; top: 0; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%;
+                          box-shadow: 0 1px 3px rgb(0 0 0 / .3); }
   .match .say { font-size: .85rem; color: var(--muted); min-height: 1.3em; text-align: center; margin-top: 2px; }
   @media (max-width: 520px) { .wide { display: none; } .narrow { display: inline; } nav.top { gap: 6px; } nav.top button { padding: 0 8px; } nav.top select { padding: 0 2px 0 6px; } nav.top a { padding: 0 12px; } }
   .saverow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -1128,9 +1140,12 @@ export async i32 main(Page page) {
   Element matchYou = matchScores.append("span");
   Element leadBar = matchScores.append("div");
   leadBar.attr("class", "leadbar");
+  leadBar.append("div").attr("class", "track");
+  leadBar.append("div").attr("class", "mid");
   Element leadFill = leadBar.append("div");
   leadFill.attr("class", "fill");
-  leadBar.append("div").attr("class", "mid");
+  Element leadBall = leadBar.append("div");
+  leadBall.attr("class", "ball");
   Element matchAi = matchScores.append("span");
   Element matchSay = matchRow.append("div");
   matchSay.attr("class", "say");
@@ -2123,7 +2138,8 @@ export async i32 main(Page page) {
         while (scores.get(k) <= behind) { k++; }
         leadMs = lead > 0 ? matchMs - times.get(k) : times.get(k) - matchMs;
       }
-      i32 holder = leadMs >= LEAD_MS ? 1 : (leadMs <= 0.0 - LEAD_MS ? -1 : 0);
+      i32 holder = leadMs >= LEAD_MS && board.linesCleared >= WIN_LINES ? 1
+                 : (leadMs <= 0.0 - LEAD_MS && aiBoard.linesCleared >= WIN_LINES ? -1 : 0);
       if (holder != leader) {
         leader = holder;
         leadSince = matchMs;
@@ -2157,8 +2173,11 @@ export async i32 main(Page page) {
       if (share > 1.0) { share = 1.0; }
       if (share < -1.0) { share = -1.0; }
       f64 half = (share < 0.0 ? 0.0 - share : share) * 50.0;
-      string fillAt = share >= 0.0 ? "left: 50%" : "left: \{(10.0 * (50.0 - half)).floor() / 10.0}%";
-      leadFill.attr("style", fillAt + "; width: \{(10.0 * half).floor() / 10.0}%; background: " + (share >= 0.0 ? "#3fb27f" : "#ef5a52"));
+      // You are on the left: your lead pulls towards you.
+      string fillAt = share >= 0.0 ? "left: \{(10.0 * (50.0 - half)).floor() / 10.0}%" : "left: 50%";
+      string pull = share > 0.0 ? "#3fb27f" : (share < 0.0 ? "#ef5a52" : "#9a988f");
+      leadFill.attr("style", fillAt + "; width: \{(10.0 * half).floor() / 10.0}%; background: " + pull);
+      leadBall.attr("style", "left: \{(10.0 * (share >= 0.0 ? 50.0 - half : 50.0 + half)).floor() / 10.0}%; background: " + pull);
       string by = "\{((leadMs < 0.0 ? 0.0 - leadMs : leadMs) / 100.0).floor() / 10.0} s";
       if (winner == 1) { matchSay.text(over && aiOver ? "You won: ahead at the end." : "You won: 20 s ahead for ten seconds."); }
       else if (winner == -1) { matchSay.text(over && aiOver ? "The AI won: ahead at the end." : "The AI won: 20 s ahead for ten seconds."); }
@@ -2167,7 +2186,12 @@ export async i32 main(Page page) {
         f64 left = (HOLD_MS - (matchMs - leadSince)) / 1000.0;
         matchSay.text((leader == 1 ? "You lead by \{by}: hold it " : "The AI leads by \{by}: it wins in ") + "\{(left * 10.0).ceil() / 10.0} s");
       } else if (lead == 0) {
-        matchSay.text("Level. Lead by 20 s for ten seconds to win.");
+        matchSay.text("Level. Lead by 20 s for ten seconds, with 8 lines, to win.");
+      } else if (leadMs >= LEAD_MS || leadMs <= 0.0 - LEAD_MS) {
+        // A winning lead but too few lines for it to count yet.
+        i32 short = WIN_LINES - (lead > 0 ? board.linesCleared : aiBoard.linesCleared);
+        matchSay.text((lead > 0 ? "You lead by \{by}: clear " : "The AI leads by \{by}: it needs ")
+                      + "\{short} more \{short == 1 ? "line" : "lines"} to start the ten seconds");
       } else {
         matchSay.text((lead > 0 ? "You lead by \{by}" : "The AI leads by \{by}") + " · 20 s for ten seconds wins");
       }
