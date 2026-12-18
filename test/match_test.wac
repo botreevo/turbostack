@@ -3,7 +3,7 @@
 import { Check } from "./check.wac";
 import { Board, Placement } from "../src/board.wac";
 import { Pieces } from "../src/game.wac";
-import { COUNT_MS, DONE, LOBBY, MAX_SEATS, Match, PLAYING, Seat } from "../server/match.wac";
+import { COUNT_MS, DONE, LOBBY, MAX_SEATS, Match, PLAYING, Seat, handicapOf, handicapText } from "../server/match.wac";
 
 /** A match of `n` seats, started at time 0: its first piece is at `COUNT_MS`. */
 Match started(i32 n) {
@@ -198,5 +198,77 @@ export string test_a_left_room_is_closed_as_it_stands() {
   scored(m, 1, 100, 1000 as i64);
   m.close(COUNT_MS + 2000 as i64);
   t.ok(m.state == DONE && m.seats.get(1).place == 1 && m.seats.get(0).place == 2 && m.seats.get(2).place == 3, "placed as they stand");
+  return t.report();
+}
+
+/** A whole match of the room `m`, closed at ten seconds with each seat on the score given: the room's next match. */
+Match played(Match m, i32[] scores) {
+  m.start(0 as i64);
+  m.tick(COUNT_MS);
+  for (i32 i = 0; i < scores.len(); i++) { scored(m, i, scores[i], 1000 as i64); }
+  m.close(COUNT_MS + 10000 as i64);
+  return m.again(9)!;
+}
+
+export string test_a_handicap_multiplies_the_score_the_race_goes_by() {
+  Check t = Check.create();
+  Match m = Match.create(7);
+  m.join("ann", "", "a");
+  m.join("bob", "", "b");
+  t.ok(m.handicap(1, 2.0) && !m.handicap(5, 2.0), "set for a seat there is");
+  t.ok(handicapOf(1.26) > 1.249 && handicapOf(1.26) < 1.251 && handicapOf(99.0) == 10.0 && handicapOf(0.0) > 0.09, "rounded and bounded");
+  t.ok(handicapText(1.25) == "1.25" && handicapText(2.0) == "2.00" && handicapText(0.1) == "0.10", "written plainly");
+  m.start(0 as i64);
+  m.tick(COUNT_MS);
+  t.ok(!m.handicap(1, 3.0), "not once the match has started");
+  scored(m, 0, 1000, 500 as i64);
+  scored(m, 1, 600, 600 as i64);
+  t.ok(m.standing()[0] == 1, "600 at 2 is ahead of 1000 at 1");
+  t.ok(m.snapshot(COUNT_MS).indexOf("\"x\":2.00") > 0, "and the room is told the handicap");
+  m.close(COUNT_MS + 5000 as i64);
+  t.ok(m.seats.get(1).place == 1 && m.seats.get(1).board.score == 600, "placed by it, the board's score as it was");
+  return t.report();
+}
+
+export string test_a_room_plays_again_with_the_same_seats() {
+  Check t = Check.create();
+  Match m = Match.create(7);
+  m.join("ann", "acct", "a");
+  m.join("bob", "", "b");
+  t.ok(m.again(9) is null, "not before a match is done");
+  m.handicap(1, 1.5);
+  Match next = played(m, [300, 100]);
+  t.ok(next.state == LOBBY && next.seats.len() == 2 && next.games == 1, "gathering again");
+  Seat bob = next.seats.get(1);
+  t.ok(bob.token == "b" && bob.handicap == 1.5 && bob.place == 0 && bob.board.score == 0 && bob.count() == 0, "seats and handicaps kept, boards new");
+  t.ok(next.join("cy", "", "c") == 2, "someone new can join between matches");
+  next.leave(0);
+  t.ok(next.seats.len() == 2 && next.seats.get(0).token == "b", "and someone can leave");
+  t.ok(next.start(0 as i64), "and it starts again");
+  return t.report();
+}
+
+export string test_after_a_few_matches_handicaps_that_level_the_medians_are_suggested() {
+  Check t = Check.create();
+  Match m = Match.create(7);
+  m.join("ann", "", "a");
+  m.join("bob", "", "b");
+  m = played(m, [4000, 1000]);
+  m = played(m, [2000, 1000]);
+  t.ok(m.suggestion().len() == 0 && m.snapshot(0 as i64).indexOf("\"suggest\":[]") > 0, "nothing after two");
+  m.join("cy", "", "c");
+  m = played(m, [9000, 3000, 500]);
+  // Ann's paces are 400, 200 and 900 points a second, Bob's 100, 100 and 300: medians 400 and 100.
+  f64[] to = m.suggestion();
+  t.ok(to.len() == 3 && to[0] == 1.0 && to[1] == 4.0, "the best at 1, the other at what levels them");
+  t.ok(to[2] == 1.0, "and a newcomer left as they are");
+  t.ok(m.snapshot(0 as i64).indexOf("\"suggest\":[1.00,4.00,1.00]") > 0, "said to the room while it gathers");
+  t.ok(m.level() && m.seats.get(1).handicap == 4.0, "taken");
+  t.ok(m.suggestion().len() == 0, "and not suggested again while it stands");
+  m.handicap(1, 2.0);
+  t.ok(m.suggestion().len() == 3, "suggested again if it is changed");
+  m.quiet = true;
+  t.ok(m.suggestion().len() == 0 && !m.level(), "unless the room has asked not to be");
+  t.ok(played(m, [100, 100, 100]).quiet, "which it remembers");
   return t.report();
 }

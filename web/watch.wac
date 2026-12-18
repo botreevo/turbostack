@@ -251,9 +251,15 @@ export async i32 main(Page page) {
       string who = "";
       for (i32 i = 0; i < room.seats.len(); i++) {
         if (!room.seats.get(i).here) { continue; }
-        who += (who.len() > 0 ? " · " : "") + nameOf(room.seats.get(i));
+        who += (who.len() > 0 ? " · " : "") + nameOf(room.seats.get(i)) + (room.seats.get(i).handicap != 1.0 ? " " + room.seats.get(i).scaled() : "");
       }
-      lobbyWho.text(who.len() > 0 ? "In the room: " + who : "Nobody is in the room yet.");
+      // Between matches the last one's boards go: the next is drawn afresh, for whoever is in it.
+      if (tiles.len() > 0) {
+        tiles = Element[]();
+        while (grid.kids.len() > 0) { grid.kidAt(0).remove(); }
+      }
+      graphed = false;
+      lobbyWho.text(who.len() > 0 ? (room.game > 0 ? "Match \{room.game + 1} · in the room: " : "In the room: ") + who : "Nobody is in the room yet.");
     }
 
     // The boards: a tile a seat.
@@ -285,7 +291,7 @@ export async i32 main(Page page) {
       if (r.stale) {
         r.stale = false;
         canvases[i].pixels(10 * CELL, ROWS * CELL, render(r.colours, CELL, 0, i32[](), i32[](), i32[](), r.place == 0 && r.over, false));
-        scores[i].text(thousands(r.board.score));
+        scores[i].text(thousands(r.shown()));
         room.changed = true;
       }
     }
@@ -298,7 +304,7 @@ export async i32 main(Page page) {
         names[i].text(nameOf(r));
         names[i].attr("style", "color: " + RACE_COLOURS[i % RACE_COLOURS.len()]);
         statuses[i].attr("class", r.place > 0 ? "status place" : "status");
-        statuses[i].text(r.place > 0 ? "\{ordinal(r.place)} place" : ("\{r.board.linesCleared} lines" + (r.over ? " · topped out" : (r.here ? "" : " · away"))));
+        statuses[i].text((r.handicap != 1.0 ? r.scaled() + " · " : "") + (r.place > 0 ? "\{ordinal(r.place)} place" : ("\{r.board.linesCleared} lines" + (r.over ? " · topped out" : (r.here ? "" : " · away")))));
       }
     }
 
@@ -314,8 +320,8 @@ export async i32 main(Page page) {
       Rival a = room.seats.get(order[0]);
       Rival b = room.seats.get(order[1]);
       f64 lead = room.leadOf(order[0], order[1], ms);
-      raceA.text("\{nameOf(a)} \{thousands(a.board.score)}");
-      raceB.text("\{thousands(b.board.score)} \{nameOf(b)}");
+      raceA.text("\{nameOf(a)} \{thousands(a.shown())}");
+      raceB.text("\{thousands(b.shown())} \{nameOf(b)}");
       f64 share = lead / LEAD_MS;
       if (share > 1.0) { share = 1.0; }
       if (share < 0.0) { share = 0.0; }
@@ -340,7 +346,7 @@ export async i32 main(Page page) {
       string result = "";
       for (i32 i in room.ranked()) {
         Rival r = room.seats.get(i);
-        result += (result.len() > 0 ? " · " : "") + "\{ordinal(r.place)} \{nameOf(r)} \{thousands(r.board.score)}";
+        result += (result.len() > 0 ? " · " : "") + "\{ordinal(r.place)} \{nameOf(r)} \{thousands(r.shown())}";
       }
       // With two rows of boards the places are under each one, and the line would not fit.
       say.text(room.seats.len() > 4 ? "Final standings" : "Final: " + result);
@@ -358,7 +364,7 @@ export async i32 main(Page page) {
       Vec<f64>[] tm = Vec<f64>[].filled(n, Vec.create());
       for (i32 i = 0; i < n; i++) {
         who[i] = nameOf(room.seats.get(i)).slice(0, nameOf(room.seats.get(i)).len() < 8 ? nameOf(room.seats.get(i)).len() : 8);
-        sc[i] = room.seats.get(i).scores;
+        sc[i] = room.seats.get(i).countedScores();
         tm[i] = room.seats.get(i).times;
       }
       drawRace(graph, who, sc, tm, ms, 560.0, 130.0);

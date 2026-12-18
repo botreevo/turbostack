@@ -8,6 +8,16 @@
 // and can still be placed by it or overtaken; once everyone left has topped out, they are placed by score. A score
 // reached sooner comes ahead of the same score reached later.
 //
+// **A handicap is a multiplier on a seat's score**, set before a match by whoever holds the first seat: the race,
+// its leads and its places all go by the score times the handicap, and the board's own score is still what the moves
+// made. **A room plays match after match** (`again`): the seats, their handicaps and what the room remembers of each
+// player carry over, and between matches players come and go as before the first.
+//
+// **What it remembers is each player's pace** in each match they played: their points a second up to the moment
+// first place was decided, which is the one moment every match has at which everyone had played as long. After
+// `SUGGEST_AFTER` matches it works out the handicaps that would make everyone's median pace the same (`suggestion`),
+// the best player's being 1.
+//
 // **The referee holds the game.** The pieces come from a seed only it knows, and a player is told a piece only as they
 // reach it, and the one after, so play never waits for the network (`deal`); each move names its number and which
 // of the piece's placements it is, and is played here by the rules (`src/board.wac`), so a score is only ever one the
@@ -29,6 +39,26 @@ export static f64 LEAD_BONUS = 1200.0;
 export static i64 COUNT_MS = 3000 as i64;
 /** The most players in a room. */
 export static i32 MAX_SEATS = 8;
+/** A handicap's least and most, and the step it is rounded to. */
+export static f64 HANDICAP_MIN = 0.1;
+export static f64 HANDICAP_MAX = 10.0;
+export static f64 HANDICAP_STEP = 0.05;
+/** How many matches a player must have played here before the room suggests a handicap for them. */
+export static i32 SUGGEST_AFTER = 3;
+
+/** `x` as a handicap: within its bounds, on its step. */
+export f64 handicapOf(f64 x) {
+  if (!(x > HANDICAP_MIN)) { return HANDICAP_MIN; }
+  if (x > HANDICAP_MAX) { return HANDICAP_MAX; }
+  return (x / HANDICAP_STEP).round() * HANDICAP_STEP;
+}
+
+/** A handicap as JSON: two decimal places, without the noise of a binary fraction. */
+export string handicapText(f64 x) {
+  i32 hundredths = (x * 100.0).round() as~ i32;
+  i32 cents = hundredths % 100;
+  return "\{hundredths / 100}." + (cents < 10 ? "0" : "") + "\{cents}";
+}
 
 export static i32 LOBBY = 0;
 export static i32 COUNTING = 1;
@@ -75,8 +105,13 @@ export struct Seat {
   Vec<i32> log;
   /** How many connections hold this seat now. */
   i32 connected;
+  /** What its score is multiplied by in the race. */
+  f64 handicap;
 
   i32 count(this) { return this.log.len() / LOG_WIDTH; }
+
+  /** Its score as the race counts it. */
+  f64 counted(this) { return (this.board.score as f64) * this.handicap; }
 }
 
 export struct Match {
@@ -93,9 +128,117 @@ export struct Match {
   i32 placed;
   /** What everyone should hear, a line of JSON each, until the server takes them. */
   Vec<string> out;
+  /** How many matches the room has finished, and each player's pace in each: whose (a seat's token) and what. */
+  i32 games;
+  Vec<string> paceOf;
+  Vec<f64> paces;
+  /** Whether the room has been asked not to suggest handicaps again. */
+  bool quiet;
 
   Match create(i32 seed) {
-    return Match(Pieces.seeded(seed), Vec.create(), Vec.create(), LOBBY, 0 as i64, 0 as i64, -1, 0 as i64, 0, Vec.create());
+    return Match(Pieces.seeded(seed), Vec.create(), Vec.create(), LOBBY, 0 as i64, 0 as i64, -1, 0 as i64, 0, Vec.create(),
+                 0, Vec.create(), Vec.create(), false);
+  }
+
+  /**
+   * The room's next match, once this one is done: the same seats with their handicaps, on new boards and new pieces,
+   * gathering again. `null` while a match is still to finish.
+   */
+  Match? again(this, i32 seed) {
+    if (this.state != DONE) { return null; }
+    Match next = Match(Pieces.seeded(seed), Vec.create(), Vec.create(), LOBBY, 0 as i64, 0 as i64, -1, 0 as i64, 0, Vec.create(),
+                       this.games, this.paceOf, this.paces, this.quiet);
+    for (i32 i = 0; i < this.seats.len(); i++) {
+      Seat s = this.seats.get(i);
+      next.seats.push(Seat(s.name, s.account, s.token, Board.empty(130), false, 0, 0 as i64, 0 as i64, Vec.create(), s.connected, s.handicap));
+    }
+    return next;
+  }
+
+  /**
+   * The seat that speaks for the room — starts its matches and sets its handicaps: the first whose player is
+   * connected, so a room is never left waiting on someone who has gone.
+   */
+  i32 host(this) {
+    for (i32 i = 0; i < this.seats.len(); i++) { if (this.seats.get(i).connected > 0) { return i; } }
+    return 0;
+  }
+
+  /** A seat's handicap set, while the room is gathering. */
+  bool handicap(this, i32 seat, f64 x) {
+    if (this.state != LOBBY || seat < 0 || seat >= this.seats.len()) { return false; }
+    Seat s = this.seats.get(seat);
+    s.handicap = handicapOf(x);
+    return true;
+  }
+
+  /** How many of the room's matches the player holding `token` has a pace from. */
+  i32 played(this, string token) {
+    i32 n = 0;
+    for (i32 i = 0; i < this.paceOf.len(); i++) { if (this.paceOf.get(i) == token) { n++; } }
+    return n;
+  }
+
+  /** The median of that player's paces; 0 with none. */
+  f64 median(this, string token) {
+    Vec<f64> mine = Vec.create();
+    for (i32 i = 0; i < this.paceOf.len(); i++) {
+      if (this.paceOf.get(i) != token) { continue; }
+      // Kept in order as they are put in.
+      i32 at = mine.len();
+      mine.push(this.paces.get(i));
+      while (at > 0 && mine.get(at - 1) > this.paces.get(i)) {
+        mine.set(at, mine.get(at - 1));
+        at--;
+      }
+      mine.set(at, this.paces.get(i));
+    }
+    i32 n = mine.len();
+    if (n == 0) { return 0.0; }
+    return n % 2 == 1 ? mine.get(n / 2) : (mine.get(n / 2 - 1) + mine.get(n / 2)) / 2.0;
+  }
+
+  /**
+   * The handicaps that would make the median pace of everyone here the same, a seat each: 1 for the best of those
+   * who have played `SUGGEST_AFTER` matches in the room, more for the others, and for anyone who has not played that
+   * many, the handicap they have. Empty when fewer than two have, when the room has asked not to be told, or when
+   * these are the handicaps already.
+   */
+  f64[] suggestion(this) {
+    if (this.quiet) { return f64[](); }
+    i32 known = 0;
+    f64 best = 0.0;
+    for (i32 i = 0; i < this.seats.len(); i++) {
+      string token = this.seats.get(i).token;
+      if (this.played(token) < SUGGEST_AFTER) { continue; }
+      known++;
+      f64 m = this.median(token);
+      if (m > best) { best = m; }
+    }
+    if (known < 2 || !(best > 0.0)) { return f64[](); }
+    f64[] out = f64[].filled(this.seats.len(), 1.0);
+    bool differs = false;
+    for (i32 i = 0; i < this.seats.len(); i++) {
+      Seat s = this.seats.get(i);
+      out[i] = s.handicap;
+      if (this.played(s.token) < SUGGEST_AFTER) { continue; }
+      f64 m = this.median(s.token);
+      out[i] = m > 0.0 ? handicapOf(best / m) : HANDICAP_MAX;
+      f64 off = out[i] - s.handicap;
+      if (off > HANDICAP_STEP / 2.0 || off < 0.0 - HANDICAP_STEP / 2.0) { differs = true; }
+    }
+    return differs ? out : f64[]();
+  }
+
+  /** The suggestion taken: every seat given the handicap it names. */
+  bool level(this) {
+    f64[] to = this.suggestion();
+    if (this.state != LOBBY || to.len() != this.seats.len()) { return false; }
+    for (i32 i = 0; i < to.len(); i++) {
+      Seat s = this.seats.get(i);
+      s.handicap = to[i];
+    }
+    return true;
   }
 
   /** The `k`th piece of the match, from 0. */
@@ -116,7 +259,7 @@ export struct Match {
   /** A new seat, while the room is still gathering and has one free: its number, or -1. */
   i32 join(this, string name, string account, string token) {
     if (this.state != LOBBY || this.seats.len() >= MAX_SEATS) { return -1; }
-    this.seats.push(Seat(name, account, token, Board.empty(130), false, 0, 0 as i64, 0 as i64, Vec.create(), 0));
+    this.seats.push(Seat(name, account, token, Board.empty(130), false, 0, 0 as i64, 0 as i64, Vec.create(), 0, 1.0));
     return this.seats.len() - 1;
   }
 
@@ -199,7 +342,7 @@ export struct Match {
     this.judge(now);
   }
 
-  /** The seats not yet placed, best first: by score, then by who reached it sooner. */
+  /** The seats not yet placed, best first: by score as the race counts it, then by who reached it sooner. */
   i32[] standing(this) {
     Vec<i32> order = Vec.create();
     for (i32 i = 0; i < this.seats.len(); i++) {
@@ -209,7 +352,7 @@ export struct Match {
       order.push(i);
       while (at > 0) {
         Seat above = this.seats.get(order.get(at - 1));
-        if (above.board.score > s.board.score || (above.board.score == s.board.score && above.scoredAt <= s.scoredAt)) { break; }
+        if (above.counted() > s.counted() || (above.counted() == s.counted() && above.scoredAt <= s.scoredAt)) { break; }
         order.set(at, order.get(at - 1));
         at--;
       }
@@ -220,14 +363,22 @@ export struct Match {
 
   /** The first of `order`'s lead over the second, in milliseconds at its own average pace. */
   f64 leadOf(this, i32[] order, i64 at) {
-    f64 a = (this.seats.get(order[0]).board.score as f64) + LEAD_BONUS;
-    f64 b = (this.seats.get(order[1]).board.score as f64) + LEAD_BONUS;
+    f64 a = this.seats.get(order[0]).counted() + LEAD_BONUS;
+    f64 b = this.seats.get(order[1]).counted() + LEAD_BONUS;
     return (at as~ f64) * (a - b) / a;
   }
 
   void award(this, i32 seat, i64 at) {
     Seat s = this.seats.get(seat);
     this.placed++;
+    // First place decided: everyone has played this long, so this is where each player's pace is taken.
+    if (this.placed == 1 && at > 0 as i64) {
+      this.games++;
+      for (i32 i = 0; i < this.seats.len(); i++) {
+        this.paceOf.push(this.seats.get(i).token);
+        this.paces.push((this.seats.get(i).board.score as f64) * 1000.0 / (at as~ f64));
+      }
+    }
     s.place = this.placed;
     s.placedAt = at;
     this.out.push("{\"t\":\"won\",\"seat\":\{seat},\"place\":\{s.place},\"ms\":\{at}}");
@@ -290,7 +441,9 @@ export struct Match {
 
   /**
    * The whole room as one line, for someone arriving or coming back: its state, the match's clock, who holds a lead,
-   * and every seat with its moves so far, each as piece, grid, row, column and time, from which its board is replayed.
+   * how many matches the room has finished, the handicaps it suggests (none, or one a seat), and every seat with its
+   * handicap (`x`), how many of the room's matches it has played, and its moves so far, each as piece, grid, row,
+   * column and time, from which its board is replayed.
    */
   string snapshot(this, i64 now) {
     string seats = "";
@@ -302,11 +455,15 @@ export struct Match {
         moves += (m > 0 ? "," : "") + "\{s.log.get(at)},\{s.log.get(at + 2)},\{s.log.get(at + 3)},\{s.log.get(at + 4)},\{s.log.get(at + 5)}";
       }
       seats += (i > 0 ? "," : "") + "{\"name\":" + quoted(s.name) + ",\"here\":\{s.connected > 0},\"place\":\{s.place},\"placedAt\":\{s.placedAt},\"over\":\{s.over}"
+             + ",\"x\":" + handicapText(s.handicap) + ",\"games\":\{this.played(s.token)}"
              + ",\"score\":\{s.board.score},\"lines\":\{s.board.linesCleared},\"moves\":[" + moves + "]}";
     }
+    string suggested = "";
+    f64[] to = this.state == LOBBY ? this.suggestion() : f64[]();
+    for (i32 i = 0; i < to.len(); i++) { suggested += (i > 0 ? "," : "") + handicapText(to[i]); }
     i64 until = this.state == COUNTING && this.startAt > now ? this.startAt - now : 0 as i64;
     return "{\"t\":\"room\",\"state\":\{this.state},\"in\":\{until},\"ms\":\{this.state >= PLAYING ? this.ms(this.state == DONE ? this.endAt : now) : 0 as i64}"
-         + ",\"leader\":\{this.leader},\"since\":\{this.leadSince},\"seats\":[" + seats + "]}";
+         + ",\"leader\":\{this.leader},\"since\":\{this.leadSince},\"game\":\{this.games},\"host\":\{this.host()},\"suggest\":[" + suggested + "],\"seats\":[" + seats + "]}";
   }
 
   /** Who is in the room and whether they are connected, for when only that has changed. */
@@ -314,8 +471,8 @@ export struct Match {
     string seats = "";
     for (i32 i = 0; i < this.seats.len(); i++) {
       Seat s = this.seats.get(i);
-      seats += (i > 0 ? "," : "") + "{\"name\":" + quoted(s.name) + ",\"here\":\{s.connected > 0}}";
+      seats += (i > 0 ? "," : "") + "{\"name\":" + quoted(s.name) + ",\"here\":\{s.connected > 0},\"x\":" + handicapText(s.handicap) + ",\"games\":\{this.played(s.token)}}";
     }
-    return "{\"t\":\"roster\",\"seats\":[" + seats + "]}";
+    return "{\"t\":\"roster\",\"host\":\{this.host()},\"seats\":[" + seats + "]}";
   }
 }

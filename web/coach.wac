@@ -91,7 +91,7 @@ import { ValueConfig, ValueNet } from "../src/value.wac";
 import { parseInt, parseNumber, splitOn } from "../src/text.wac";
 import { dualWeights } from "./dualweights.wac";
 import { AIM_TOP, COLOURS, ENDING, ROWS, TOP_ROW, cellsOf, coloured, drawRace, ordinal, px, render, svgPart, thousands, whole } from "./draw.wac";
-import { COUNTING, DONE, HOLD_MS, LEAD_BONUS, LEAD_MS, LOBBY, PLAYING, Rival, RoomView, UNHEARD, nameOf } from "./room.wac";
+import { COUNTING, DONE, HOLD_MS, LEAD_BONUS, LEAD_MS, LOBBY, PLAYING, Rival, RoomView, UNHEARD, handicapShown, nameOf } from "./room.wac";
 import { RATE, landing, tick, clearing, bell, droop, fall, win, music } from "./sounds.wac";
 
 /** Pixels per cell on the board, and on the small board that shows a move judged. */
@@ -846,6 +846,14 @@ static string STYLE = """
   .roomwho div:first-child { border-top: none; }
   .roomwho div b { color: var(--text); font-size: 1rem; }
   .roomwho div.away { opacity: .55; }
+  .roomwho div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .roomwho .handicap { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--text); font-variant-numeric: tabular-nums; }
+  .roomwho .handicap span { min-width: 3.2em; text-align: center; font-weight: 600; }
+  .roomwho .handicap button { min-height: 30px; min-width: 30px; padding: 0; border-radius: 8px; font-weight: 700; }
+  .roomsuggest { margin: 0 0 12px; border: 1px solid var(--accent); border-radius: 12px; padding: 10px 12px; }
+  .roomsuggest.hidden { display: none; }
+  .roomsuggest p { margin: 0 0 8px; font-size: .9rem; }
+  .roomsuggest .introbuttons { flex-wrap: wrap; }
   button.linklike { all: unset; color: var(--accent); cursor: pointer; text-decoration: underline; }
   .bar button.hidden { display: none; }
   .account { display: flex; flex-direction: column; gap: 8px; }
@@ -1406,6 +1414,19 @@ export async i32 main(Page page) {
   roomCodeInput.attr("aria-label", "A room's code");
   Element roomWho = roomAskCard.append("div");
   roomWho.attr("class", "roomwho hidden");
+  // The handicaps the room suggests, to whoever sets them: taken, put off until the next match, or never asked again.
+  Element roomSuggest = roomAskCard.append("div");
+  roomSuggest.attr("class", "roomsuggest hidden");
+  Element roomSuggestSaid = roomSuggest.append("p");
+  Element roomSuggestRow = roomSuggest.append("div");
+  roomSuggestRow.attr("class", "introbuttons");
+  Element suggestUse = roomSuggestRow.append("button");
+  suggestUse.attr("class", "primary");
+  suggestUse.text("Use these");
+  Element suggestNotNow = roomSuggestRow.append("button");
+  suggestNotNow.text("Not now");
+  Element suggestNever = roomSuggestRow.append("button");
+  suggestNever.text("Don't suggest again in this room");
   Element roomInvite = roomAskCard.append("p");
   roomInvite.attr("class", "note hidden");
   Element roomButtons = roomAskCard.append("div");
@@ -1747,7 +1768,10 @@ export async i32 main(Page page) {
     levelAsked = true;
   });
   newButton.on("click", Listen.none(), (ElementEvent e) => { newAsked = true; });
-  endNew.on("click", Listen.none(), (ElementEvent e) => { newAsked = true; });
+  endNew.on("click", Listen.none(), (ElementEvent e) => { endAsked = true; });
+  suggestUse.on("click", Listen.none(), (ElementEvent e) => { suggestAsked = "apply"; });
+  suggestNotNow.on("click", Listen.none(), (ElementEvent e) => { suggestAsked = "later"; });
+  suggestNever.on("click", Listen.none(), (ElementEvent e) => { suggestAsked = "never"; });
   roomNameInput.on("input", Listen.none(), (ElementEvent e) => { roomName = roomNameOf(e.value); });
   roomCodeInput.on("input", Listen.none(), (ElementEvent e) => { roomCodeTyped = e.value; });
   roomGo.on("click", Listen.none(), (ElementEvent e) => { page.resumeAudio(); roomGoAsked = true; });
@@ -1973,6 +1997,14 @@ export async i32 main(Page page) {
   bool aiTold = false;
   // Whether the room has said which seat is this page's, or that none is, since its socket opened.
   bool roomSeated = false;
+  // What the room's host has asked of it: a seat's handicap, an answer to the handicaps it suggests ("apply", "never",
+  // or "later", which only puts the suggestion away until the next match), and the end card's button.
+  i32 handicapSeat = -1;
+  f64 handicapTo = 1.0;
+  string suggestAsked = "";
+  bool suggestLater = false;
+  bool endAsked = false;
+  bool endHosting = false;
 
   fn<i32()> hovered = () => {
     if (ps.len() == 0 || placeI < -50.0) { return -1; }
@@ -1992,6 +2024,29 @@ export async i32 main(Page page) {
     }
     // A mode chosen from the menu starts a new game in it.
     // A match chosen, or left, starts a new game; a timer is put on or off the game under way.
+    // The end card's button: in a finished room it is the host's rematch, and otherwise a new game.
+    if (endAsked) {
+      endAsked = false;
+      if (roomOn && roomSock.len() > 0 && room.state == DONE && room.you >= 0 && room.you == room.host) {
+        roomSock[0].send("{\"t\":\"again\"}");
+      } else {
+        newAsked = true;
+      }
+    }
+    if (handicapSeat >= 0) {
+      if (roomOn && roomSock.len() > 0 && room.state == LOBBY && room.you == room.host) {
+        roomSock[0].send("{\"t\":\"handicap\",\"seat\":\{handicapSeat},\"x\":\{(handicapTo * 100.0).round() / 100.0}}");
+      }
+      handicapSeat = -1;
+    }
+    if (suggestAsked.len() > 0) {
+      if (suggestAsked == "later") {
+        suggestLater = true;
+      } else if (roomOn && roomSock.len() > 0 && room.state == LOBBY && room.you == room.host) {
+        roomSock[0].send("{\"t\":\"suggest\",\"do\":\"\{suggestAsked}\"}");
+      }
+      suggestAsked = "";
+    }
     if (newAsked) {
       newAsked = false;
       if (roomOn) { roomLeaveAsked = true; } else { fresh = true; seed = 0; }
@@ -2037,6 +2092,8 @@ export async i32 main(Page page) {
     // **The room.** Left: the socket closed, and a new game alone.
     if (roomLeaveAsked) {
       roomLeaveAsked = false;
+      // A seat in a room that is gathering is given up, so the others see it go; one in a match is only left idle.
+      if (roomSock.len() > 0 && room.state == LOBBY && room.you >= 0) { roomSock[0].send("{\"t\":\"leave\"}"); }
       if (roomSock.len() > 0) { roomSock[0].close(); }
       roomSock = OriginSocket[]();
       roomNext = Ticket<Message>[]();
@@ -2076,8 +2133,12 @@ export async i32 main(Page page) {
     // Join, or Start: whichever the room's screen is offering.
     if (roomGoAsked) {
       roomGoAsked = false;
-      if (roomOn && roomSock.len() > 0 && room.you == 0 && room.state == LOBBY) {
+      if (roomOn && roomSock.len() > 0 && room.you >= 0 && room.you == room.host && room.state == LOBBY) {
         roomSock[0].send("{\"t\":\"start\"}");
+      } else if (roomOn && roomSock.len() > 0 && roomSeated && room.you < 0 && room.state == LOBBY) {
+        // Already in the room, watching: a seat taken while it gathers for its next match.
+        roomSock[0].send("{\"t\":\"join\",\"name\":" + jsonQuoted(roomName) + "}");
+        if (canSave) { await page.sys.writeFile("coach-room-name.txt", roomName.toBytes()); }
       } else if (roomOn && !roomWanted) {
         string code = roomCode.len() > 0 ? roomCode : roomCodeOf(roomCodeTyped);
         if (code.len() > 0) {
@@ -2139,6 +2200,12 @@ export async i32 main(Page page) {
         }
       } else if (event == "room") {
         roomAdopt = true;
+      } else if (event == "again") {
+        // The room gathers for its next match: the last game is cleared away, and its suggestion may be made again.
+        fresh = true;
+        seed = 0;
+        roomAdopt = false;
+        suggestLater = false;
       } else if (event == "count") {
         // The match starts: a new game, on the room's pieces.
         fresh = true;
@@ -2408,6 +2475,7 @@ export async i32 main(Page page) {
     lastFrame = now;
     if (timerChanged) {
       timerChanged = false;
+      newButton.text(roomOn ? "Leave room" : "New game");
       modePick.prop("value", roomOn ? "room" : (aiLevel >= 0 ? "vs" : (timerOn ? "timer" : "practice")));
       modePick.attr("class", roomOn || aiLevel >= 0 || timerOn ? "on" : "");
       levelPick.prop("value", "\{timerLevel}");
@@ -2589,8 +2657,8 @@ export async i32 main(Page page) {
       }
       bool racing = roomLeft >= 0;
       matchRow.attr("class", room.state >= COUNTING && room.state != UNHEARD ? "match" : "match hidden");
-      matchYou.text(racing ? (roomLeft == room.you ? "You" : nameOf(room.seats.get(roomLeft)).slice(0, nameOf(room.seats.get(roomLeft)).len() < 9 ? nameOf(room.seats.get(roomLeft)).len() : 9)) + " \{thousands(room.seats.get(roomLeft).board.score)}" : "");
-      matchAi.text(racing ? "\{thousands(room.seats.get(roomRight).board.score)} " + nameOf(room.seats.get(roomRight)).slice(0, nameOf(room.seats.get(roomRight)).len() < 9 ? nameOf(room.seats.get(roomRight)).len() : 9) : "");
+      matchYou.text(racing ? (roomLeft == room.you ? "You" : nameOf(room.seats.get(roomLeft)).slice(0, nameOf(room.seats.get(roomLeft)).len() < 9 ? nameOf(room.seats.get(roomLeft)).len() : 9)) + " \{thousands(room.seats.get(roomLeft).shown())}" : "");
+      matchAi.text(racing ? "\{thousands(room.seats.get(roomRight).shown())} " + nameOf(room.seats.get(roomRight)).slice(0, nameOf(room.seats.get(roomRight)).len() < 9 ? nameOf(room.seats.get(roomRight)).len() : 9) : "");
       f64 share = racing ? roomLead / LEAD_MS : 0.0;
       if (share > 1.0) { share = 1.0; }
       if (share < -1.0) { share = -1.0; }
@@ -2607,7 +2675,8 @@ export async i32 main(Page page) {
       } else if (room.state == COUNTING) {
         matchSay.text("Get ready");
       } else if (room.state == DONE) {
-        matchSay.text(myPlace > 0 ? "The match is over: you came \{ordinal(myPlace)} of \{room.seats.len()}." : "The match is over.");
+        string after = room.you == room.host || room.host >= room.seats.len() ? "" : " \{nameOf(room.seats.get(room.host))} can start a rematch.";
+        matchSay.text((myPlace > 0 ? "The match is over: you came \{ordinal(myPlace)} of \{room.seats.len()}." : "The match is over.") + after);
       } else if (racing && room.leader >= 0) {
         f64 left = (HOLD_MS - (roomMs - room.leadSince)) / 1000.0;
         if (left < 0.0) { left = 0.0; }
@@ -2658,7 +2727,7 @@ export async i32 main(Page page) {
         if (!r.stale) { continue; }
         r.stale = false;
         rivalCanvases[x].pixels(10 * TINY, ROWS * TINY, render(r.colours, TINY, 0, i32[](), i32[](), i32[](), r.place == 0 && r.over, false));
-        rivalScores[x].text(thousands(r.board.score));
+        rivalScores[x].text(thousands(r.shown()) + (r.handicap != 1.0 ? " " + r.scaled() : ""));
         rivalStatus[x].text(r.place > 0 ? "\{ordinal(r.place)} place" : ("\{r.board.linesCleared} lines" + (r.over ? " · topped out" : (r.here ? "" : " · away"))));
         rivalStatus[x].attr("class", r.place > 0 ? "placed" : "");
       }
@@ -2667,9 +2736,13 @@ export async i32 main(Page page) {
       bool inRoom = roomSock.len() > 0 && room.state != UNHEARD;
       bool lobby = inRoom && room.state == LOBBY && room.you >= 0;
       bool late = inRoom && roomSeated && room.you < 0;
-      string screen = introOpen ? "" : (lobby ? "lobby" : (late ? "late" : (inRoom && roomSeated && room.you >= 0 ? "" : (roomWanted ? "joining" : (roomCode.len() > 0 ? "invited" : "ask")))));
+      // Between matches, as before the first, whoever is only watching can take a seat if there is one.
+      bool canJoin = late && room.state == LOBBY && room.seats.len() < 8;
+      string screen = introOpen ? "" : (lobby ? "lobby" : (late ? (canJoin ? "invited" : "late") : (inRoom && roomSeated && room.you >= 0 ? "" : (roomWanted ? "joining" : (roomCode.len() > 0 ? "invited" : "ask")))));
       string roster = "";
-      for (i32 x = 0; x < room.seats.len(); x++) { roster += nameOf(room.seats.get(x)) + (room.seats.get(x).here ? "+" : "-") + "\n"; }
+      for (i32 x = 0; x < room.seats.len(); x++) { roster += nameOf(room.seats.get(x)) + (room.seats.get(x).here ? "+" : "-") + room.seats.get(x).scaled() + "\n"; }
+      for (f64 x in room.suggest) { roster += " \{x}"; }
+      roster += " host \{room.host} match \{room.game} \{suggestLater}";
       string screenKey = screen + " " + roomCode + " \{room.you} " + roster + roomTroubled;
       if (screenKey != roomScreen) {
         roomScreen = screenKey;
@@ -2679,6 +2752,9 @@ export async i32 main(Page page) {
         roomNameRow.attr("class", screen == "ask" || screen == "invited" ? "coderow" : "coderow hidden");
         roomCodeRow.attr("class", screen == "ask" ? "coderow" : "coderow hidden");
         roomWho.attr("class", lobby ? "roomwho" : "roomwho hidden");
+        bool hosting = lobby && room.you == room.host;
+        bool suggested = hosting && !suggestLater && room.suggest.len() == room.seats.len();
+        roomSuggest.attr("class", suggested ? "roomsuggest" : "roomsuggest hidden");
         roomInvite.attr("class", lobby || late ? "note" : "note hidden");
         roomCreate.attr("class", screen == "ask" ? "" : "hidden");
         roomTrouble.text(roomTroubled);
@@ -2708,25 +2784,56 @@ export async i32 main(Page page) {
         } else if (screen == "lobby") {
           roomHead.text("Room \{roomCode}");
           i32 here = 0;
+          bool handicapped = false;
+          for (i32 x = 0; x < room.seats.len(); x++) { if (room.seats.get(x).handicap != 1.0) { handicapped = true; } }
           while (roomWho.kids.len() > 0) { roomWho.kidAt(0).remove(); }
+          string levelled = "";
           for (i32 x = 0; x < room.seats.len(); x++) {
             Rival r = room.seats.get(x);
             if (r.here) { here++; }
             Element row = roomWho.append("div");
             row.attr("class", r.here ? "" : "away");
-            row.append("b").text(nameOf(r));
-            row.appendText(x == room.you ? " · you" : (r.here ? "" : " · away"));
-            if (x == 0) { row.appendText(" · starts the match"); }
+            Element who = row.append("span");
+            who.append("b").text(nameOf(r));
+            who.appendText(x == room.you ? " · you" : (r.here ? "" : " · away"));
+            if (x == room.host) { who.appendText(" · starts the match"); }
+            // The handicap: the host's to set, a tenth at a time, and shown to the others once anyone has one.
+            if (hosting) {
+              i32 seat = x;
+              f64 was = r.handicap;
+              Element set = row.append("span");
+              set.attr("class", "handicap");
+              Element less = set.append("button");
+              less.text("−");
+              less.attr("aria-label", "Lower \{nameOf(r)}'s handicap");
+              less.on("click", Listen.none(), (ElementEvent e) => { handicapSeat = seat; handicapTo = was - 0.1; });
+              set.append("span").text(r.scaled());
+              Element more = set.append("button");
+              more.text("+");
+              more.attr("aria-label", "Raise \{nameOf(r)}'s handicap");
+              more.on("click", Listen.none(), (ElementEvent e) => { handicapSeat = seat; handicapTo = was + 0.1; });
+            } else if (handicapped) {
+              Element set = row.append("span");
+              set.attr("class", "handicap");
+              set.append("span").text(r.scaled());
+            }
+            if (suggested) { levelled += (levelled.len() > 0 ? " · " : "") + nameOf(r) + " " + handicapShown(room.suggest[x]); }
           }
-          roomSaid.text(room.you == 0 ? "Send the others this room's link or its code. Start the match once everyone is in: nobody can join after that."
-                                      : "Waiting for \{nameOf(room.seats.get(0))} to start the match.");
+          if (suggested) {
+            roomSuggestSaid.text("After \{room.game} matches here, these handicaps would level the room, going by everyone's median pace: " + levelled + ".");
+          }
+          string hostName = room.host >= 0 && room.host < room.seats.len() ? nameOf(room.seats.get(room.host)) : "the host";
+          string between = room.game > 0 ? "Match \{room.game + 1} is next. Players can join or leave now. " : "Send the others this room's link or its code. ";
+          roomSaid.text(hosting ? between + "Start the match once everyone is in: nobody can join while it is on. A handicap multiplies a player's score in the race."
+                                : (room.game > 0 ? "Match \{room.game + 1} is next. " : "") + "Waiting for \{hostName} to start the match."
+                                  + (handicapped ? " A handicap multiplies a player's score in the race." : ""));
           roomInvite.text("");
           roomInvite.appendText("Invite: ");
           roomInvite.append("code").text("\{home}#room-\{roomCode}");
           roomInvite.appendText(" · on a television: ");
           roomInvite.append("code").text("\{home}watch#\{roomCode}");
           roomGo.text(here >= 2 ? "Start the match" : "Waiting for a second player");
-          roomGo.attr("class", room.you == 0 ? (here >= 2 ? "primary" : "primary waiting") : "hidden");
+          roomGo.attr("class", hosting ? (here >= 2 ? "primary" : "primary waiting") : "hidden");
         }
       }
     } else if (roomScreen != "off") {
@@ -2774,8 +2881,10 @@ export async i32 main(Page page) {
     i32 endNow = !over ? 0 : (aiLevel >= 0 && winner == 0 ? 1 : 2);
     // In a room: topped out with the match still on (1), placed with it still on (3), and the match over (2).
     if (roomOn) { endNow = room.state == DONE ? 2 : (!over ? 0 : (myPlace > 0 ? 3 : 1)); }
-    if (endNow != endShown) {
+    bool endHost = roomOn && room.you >= 0 && room.you == room.host;
+    if (endNow != endShown || endHost != endHosting) {
       endShown = endNow;
+      endHosting = endHost;
       endCard.attr("class", endNow == 0 ? "endcard hidden" : "endcard");
       string title = "";
       string mood = "";
@@ -2792,7 +2901,7 @@ export async i32 main(Page page) {
         mood = myPlace == 1 ? "great" : "";
         for (i32 seat in room.ranked()) {
           Rival r = room.seats.get(seat);
-          said += (said.len() > 0 ? " · " : "") + "\{ordinal(r.place)} \{seat == room.you ? "you" : nameOf(r)} \{thousands(r.board.score)}";
+          said += (said.len() > 0 ? " · " : "") + "\{ordinal(r.place)} \{seat == room.you ? "you" : nameOf(r)} \{thousands(r.shown())}";
         }
       } else if (aiLevel >= 0 && winner == 0) {
         title = "Topped out";
@@ -2823,7 +2932,7 @@ export async i32 main(Page page) {
           if (seat != room.you) { at++; }
           string name = nameOf(room.seats.get(seat));
           who[slot] = seat == room.you ? "You" : name.slice(0, name.len() < 6 ? name.len() : 6);
-          sc[slot] = room.seats.get(seat).scores;
+          sc[slot] = room.seats.get(seat).countedScores();
           tm[slot] = room.seats.get(seat).times;
         }
         drawRace(endGraph, who, sc, tm, roomMs, 250.0, 116.0);
@@ -2835,7 +2944,8 @@ export async i32 main(Page page) {
         endGraph.attr("class", "hidden");
       }
       bool levelled = !roomOn && (aiLevel >= 0 || timerOn);
-      endNew.text(roomOn ? "Leave the room" : "New game");
+      // A finished room's natural next thing is another match: its host's to call, and the others wait or leave.
+      endNew.text(roomOn ? (endNow == 2 && endHost ? "Rematch" : "Leave the room") : "New game");
       endLevels.attr("class", levelled ? "levels" : "levels hidden");
       endLower.text("↓ Level \{timerLevel - 1}");
       endLower.attr("class", timerLevel > 0 ? "" : "hidden");
