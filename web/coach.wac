@@ -33,7 +33,8 @@
 // NES Tetris level, on average: the fall, at that level's frames a row and 60.0988 frames a second, through the rows the
 // model's own pieces fall on average, then the NES's pause before the next piece, and its longer pause after a line clear
 // as often as one comes. Averaged, it is the same for every piece, whatever the stack (`tools/cycle.wac` measures it).
-// Level 18 gives about a second; slower levels are on the menu. The level stays put for the game, as a level-18 start does on the NES until 130 lines, the whole of this game. The time
+// The levels' frames a row are a smooth curve through the NES's table rather than the table, so each level is its
+// own speed (`framesPerRow`). Level 18 gives about nine tenths of a second; slower levels are on the menu. The level stays put for the game, as a level-18 start does on the NES until 130 lines, the whole of this game. The time
 // left drains as a ring beside the mouse pointer, or, played with a finger, around the board's edge, which a phone's
 // player sees around their finger. **Time left over rolls over** to the next piece, as an NES player thinks about the next piece while
 // this one falls, but no more than one cycle is banked: a piece has at most two. The bank drains first, as a fainter
@@ -42,10 +43,13 @@
 // move records its level, the time it had, the part of that banked, and the lives left.
 //
 // **A match against the AI** (the Mode menu): both play the same pieces, each on their own board, with no timer, and
-// whoever leads by three tetrises' worth of score (3,600) for ten seconds running wins. The AI plays the judge's
-// greedy choice at a steady pace, so its difficulty is its speed, in pieces a minute; hints are off. When both games
-// are over without a winner, the higher score wins. A match is not saved to the account to resume, since the AI's
-// game and the clock would not come back with it; its moves are still kept, and shared, marked with the AI's pace.
+// whoever leads by 20 seconds, and keeps that lead for ten seconds running, wins. A lead is measured in time, at the
+// leader's own pace: it is how long ago the leader's score first passed the trailer's, so it grows by a second a
+// second until the trailer scores. The AI plays the judge's greedy choice, a piece every timer cycle of its NES level,
+// so its difficulty is its level; hints are off. It is told 130 lines remain, whatever it has cleared: the model plays
+// differently near the end of its 130-line game, and a match has no end in lines. When both games are over without a
+// winner, the higher score wins. A match is not saved to the account to resume, since the AI's game and the clock
+// would not come back with it; its moves are still kept, and shared, marked with the AI's level.
 //
 // **Pause** (the Pause button, P or Escape, and on its own when the page is hidden) stops the clock, the timer and
 // the AI, and blurs the board heavily: its shape shows through, not enough to plan a move by.
@@ -100,14 +104,51 @@ static f64 START_J = 5.0;
 
 /** How many of the nearest placements Shift, the wheel and the Cycle button step through. */
 static i32 NEARBY = 5;
-/** The timer's lives, the NES levels it offers, and the frames a row a piece falls at each of the NES's levels. */
+/** The timer's lives, and the NES levels the timer and a match offer. */
 static i32 LIVES = 3;
-static i32[] TIMER_LEVELS = [0, 5, 8, 12, 15, 18, 19];
-/** A match: the lead that wins, three tetrises' worth of score, held this long; and the AI's paces, pieces a minute. */
-static i32 LEAD_TO_WIN = 3600;
+static i32[] LEVELS = [0, 5, 8, 12, 15, 18, 19, 22, 25, 29];
+/**
+ * A match: the lead that wins, in time, held this long. A lead is how far the trailer is behind the leader's own
+ * pace: how long ago the leader first passed the trailer's score.
+ */
+static f64 LEAD_MS = 20000.0;
 static f64 HOLD_MS = 10000.0;
-static i32[] AI_PACES = [15, 20, 30, 40, 60, 90];
-static i32[] NES_FRAMES = [48, 43, 38, 33, 28, 23, 18, 13, 8, 6, 5, 5, 5, 4, 4, 4, 3, 3, 3, 2];
+
+/**
+ * Frames a row by level, a smooth curve in place of the NES's table, which rounds each level to whole frames and so
+ * gives runs of levels one speed (10 to 12 at 5, 19 to 28 at 2). The curve is the monotone cubic (Fritsch–Carlson)
+ * through the table where it is exact, levels 0 to 8, and through the half-frame between each pair of levels where
+ * the table steps down (5.5 between 9 and 10, ... 1.5 between 28 and 29): rounded, it is the NES's table at every
+ * level, and each level is a little faster than the one before.
+ */
+static f64[] CURVE_LEVELS = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5, 12.5, 15.5, 18.5, 28.5, 29.5];
+static f64[] CURVE_FRAMES = [48.0, 43.0, 38.0, 33.0, 28.0, 23.0, 18.0, 13.0, 8.0, 5.5, 4.5, 3.5, 2.5, 1.5, 0.5];
+
+/** The curve's frames a row at `level`, 0 to 29. */
+f64 framesPerRow(f64 level) {
+  const f64[] x = CURVE_LEVELS;
+  const f64[] y = CURVE_FRAMES;
+  i32 n = x.len();
+  i32 i = 0;
+  while (i < n - 2 && level >= x[i + 1]) { i++; }
+  // Each knot's slope: the weighted harmonic mean of the secants either side, the end ones their own secant.
+  fn<f64(i32)> secant = (i32 k) => (y[k + 1] - y[k]) / (x[k + 1] - x[k]);
+  fn<f64(i32)> slope = (i32 k) => {
+    if (k == 0) { return secant(0); }
+    if (k == n - 1) { return secant(n - 2); }
+    f64 h0 = x[k] - x[k - 1];
+    f64 h1 = x[k + 1] - x[k];
+    f64 w1 = 2.0 * h1 + h0;
+    f64 w2 = h1 + 2.0 * h0;
+    return (w1 + w2) / (w1 / secant(k - 1) + w2 / secant(k));
+  };
+  f64 h = x[i + 1] - x[i];
+  f64 t = (level - x[i]) / h;
+  f64 t2 = t * t;
+  f64 t3 = t2 * t;
+  return (2.0 * t3 - 3.0 * t2 + 1.0) * y[i] + (t3 - 2.0 * t2 + t) * h * slope(i)
+         + (3.0 * t2 - 2.0 * t3) * y[i + 1] + (t3 - t2) * h * slope(i + 1);
+}
 
 /**
  * The average piece of the model's games, by `tools/cycle.wac` (dist5, one piece of lookahead, seeds 1 to 32: 11,076
@@ -123,8 +164,8 @@ static f64 CYCLE_CLEARS = 0.150;
  * frames a row, then the pauses before the next piece — at the NES's 60.0988 frames a second.
  */
 f64 pieceMs(i32 level) {
-  i32 frames = level < NES_FRAMES.len() ? NES_FRAMES[level] : 1;
-  return 1000.0 * ((CYCLE_FALL + 1.0) * (frames as f64) + CYCLE_DELAY + CYCLE_CLEARS * 18.5) / 60.0988;
+  f64 frames = framesPerRow(level as f64);
+  return 1000.0 * ((CYCLE_FALL + 1.0) * frames + CYCLE_DELAY + CYCLE_CLEARS * 18.5) / 60.0988;
 }
 
 /** A move's grade by the expected points it cost: the bounds are first guesses, to be set from measured play. */
@@ -771,19 +812,19 @@ export async i32 main(Page page) {
   aboutLabel.appendText(" →");
   Element modePick = top.append("select");
   modePick.attr("aria-label", "Mode");
-  // One menu for how the game is played: untimed, timed at an NES level, or a match against the AI at a pace.
+  // One menu for how the game is played: untimed, timed at an NES level, or a match against the AI at one.
   Element offOption = modePick.append("option");
   offOption.attr("value", "off");
   offOption.text("No timer");
-  for (i32 level in TIMER_LEVELS) {
+  for (i32 level in LEVELS) {
     Element option = modePick.append("option");
     option.attr("value", "t\{level}");
     option.text("Timer L\{level}");
   }
-  for (i32 pace in AI_PACES) {
+  for (i32 level in LEVELS) {
     Element option = modePick.append("option");
-    option.attr("value", "vs\{pace}");
-    option.text("vs AI \{pace}/min");
+    option.attr("value", "vs\{level}");
+    option.text("vs AI L\{level}");
   }
   // "on" or "off" after each, dropped on a phone, where the button's look says which.
   Element soundButton = top.append("button");
@@ -1059,10 +1100,10 @@ export async i32 main(Page page) {
   bool fresh = true;
   i32 seed = 0;
   bool dropAsked = false;
-  // The mode asked for from the menu, and the mode played: 0 practice, or the AI's pace in pieces a minute.
+  // The mode asked for from the menu, and the mode played: -1 practice, or the AI's NES level.
   bool modeAsked = false;
   string modeValue = "practice";
-  i32 aiPace = 0;
+  i32 aiLevel = -1;
   bool pauseAsked = false;
   bool paused = false;
   bool hint = false;
@@ -1281,9 +1322,9 @@ export async i32 main(Page page) {
     if (e.target.tag == "input") { return; }
     if (e.value == "Shift") { cycle++; ticked = true; dirty = true; }
     else if (e.value == " " || e.value == "Enter") { dropAsked = true; }
-    else if (e.value == "h" || e.value == "H") { if (aiPace == 0) { hint = !hint; dirty = true; } }
+    else if (e.value == "h" || e.value == "H") { if (aiLevel < 0) { hint = !hint; dirty = true; } }
     else if (e.value == "m" || e.value == "M") { musicOn = !musicOn; audioChanged = true; }
-    else if (e.value == "t" || e.value == "T") { if (aiPace == 0) { timerOn = !timerOn; timerChanged = true; } }
+    else if (e.value == "t" || e.value == "T") { if (aiLevel < 0) { timerOn = !timerOn; timerChanged = true; } }
     else if (e.value == "p" || e.value == "P" || e.value == "Escape") { pauseAsked = true; }
   });
   app.on("pointerdown", Listen.none(), (ElementEvent e) => {
@@ -1296,7 +1337,7 @@ export async i32 main(Page page) {
   musicButton.on("click", Listen.none(), (ElementEvent e) => { musicOn = !musicOn; audioChanged = true; });
   // The mouse off the board: no ring.
   app.on("pointermove", Listen.none(), (ElementEvent e) => { if (e.target.tag != "canvas") { mouseX = -1.0; } });
-  hintButton.on("click", Listen.none(), (ElementEvent e) => { if (aiPace == 0) { hint = !hint; dirty = true; } });
+  hintButton.on("click", Listen.none(), (ElementEvent e) => { if (aiLevel < 0) { hint = !hint; dirty = true; } });
   pauseButton.on("click", Listen.none(), (ElementEvent e) => { pauseAsked = true; });
   modePick.on("input", Listen.none(), (ElementEvent e) => {
     modeValue = e.value;
@@ -1439,8 +1480,8 @@ export async i32 main(Page page) {
   i64 started = 0 as i64;
   i32 gameSeed = 0;
   // A match: the AI's game, on the same pieces; the match's clock, which runs only while play can go on, and when
-  // the AI's next piece is due by it; who holds a winning lead (1 you, -1 the AI) and since when; and who won
-  // (1 you, -1 the AI, 2 a draw).
+  // the AI's next piece is due by it; each side's scores and when they reached them; the lead in time (above 0
+  // yours); who holds a winning lead (1 you, -1 the AI) and since when; and who won (1 you, -1 the AI, 2 a draw).
   Board aiBoard = Board.empty(130);
   u8[] aiColours = u8[].filled(200, 0 as u8);
   Pieces aiPieces = Pieces.seeded(1);
@@ -1448,6 +1489,11 @@ export async i32 main(Page page) {
   i32 aiCount = 0;
   f64 matchMs = 0.0;
   f64 aiDue = 0.0;
+  Vec<i32> youScores = Vec.create();
+  Vec<f64> youTimes = Vec.create();
+  Vec<i32> aiScores = Vec.create();
+  Vec<f64> aiTimes = Vec.create();
+  f64 leadMs = 0.0;
   i32 leader = 0;
   f64 leadSince = 0.0;
   i32 winner = 0;
@@ -1465,17 +1511,17 @@ export async i32 main(Page page) {
     // A match chosen, or left, starts a new game; a timer is put on or off the game under way.
     if (modeAsked) {
       modeAsked = false;
-      i32 pace = modeValue.len() > 2 && modeValue.slice(0, 2) == "vs" ? parseInt(modeValue.slice(2, modeValue.len())) : 0;
-      if (pace == 0) {
+      i32 level = modeValue.len() > 2 && modeValue.slice(0, 2) == "vs" ? parseInt(modeValue.slice(2, modeValue.len())) : -1;
+      if (level < 0) {
         timerOn = modeValue != "off";
         if (timerOn) { timerLevel = parseInt(modeValue.slice(1, modeValue.len())); }
         timerChanged = true;
       }
-      if (pace > 0 || aiPace > 0) {
+      if (level >= 0 || aiLevel >= 0) {
         fresh = true;
         seed = 0;
       }
-      aiPace = pace;
+      aiLevel = level;
     }
     if (fresh) {
       fresh = false;
@@ -1486,7 +1532,7 @@ export async i32 main(Page page) {
         historyAsked = true;
       }
       // A match is not the account's game to resume: its AI and clock would not come back with it.
-      gameSync = sharing && aiPace == 0;
+      gameSync = sharing && aiLevel < 0;
       ended = false;
       if (seed == 0) { seed = 1 + ((page.now() * 7919.0) % 999983.0).floor() as~ i32; }
       page.go("game-\{seed}", false);
@@ -1500,17 +1546,22 @@ export async i32 main(Page page) {
       aiOver = false;
       aiCount = 0;
       matchMs = 0.0;
-      aiDue = aiPace > 0 ? 60000.0 / (aiPace as f64) : 0.0;
+      aiDue = aiLevel >= 0 ? pieceMs(aiLevel) : 0.0;
+      youScores = Vec.create();
+      youTimes = Vec.create();
+      aiScores = Vec.create();
+      aiTimes = Vec.create();
+      leadMs = 0.0;
       leader = 0;
       leadSince = 0.0;
       winner = 0;
       aiDrawn = false;
-      if (aiPace > 0) { hint = false; }
+      if (aiLevel >= 0) { hint = false; }
       timerChanged = true;
-      aiCard.attr("class", aiPace > 0 ? "card" : "card hidden");
-      aiTitle.text("The AI · \{aiPace} pieces a minute");
-      matchRow.attr("class", aiPace > 0 ? "match" : "match hidden");
-      boardCol.attr("class", aiPace > 0 ? "boardcol vs" : "boardcol");
+      aiCard.attr("class", aiLevel >= 0 ? "card" : "card hidden");
+      aiTitle.text("The AI · level \{aiLevel}");
+      matchRow.attr("class", aiLevel >= 0 ? "match" : "match hidden");
+      boardCol.attr("class", aiLevel >= 0 ? "boardcol vs" : "boardcol");
       over = false;
       outOfTime = false;
       lives = LIVES;
@@ -1585,6 +1636,8 @@ export async i32 main(Page page) {
 
     if (piece < 0 && !over) {
       piece = pieces.next();
+      // A match has no end in lines, and the judge, like the AI, is told 130 remain.
+      if (aiLevel >= 0) { board.linesMax = board.linesCleared + 130; }
       ps = board.placements(piece);
       if (ps.len() == 0 || board.finished || board.maxHeight() > 15) {
         over = true;
@@ -1631,8 +1684,8 @@ export async i32 main(Page page) {
     lastFrame = now;
     if (timerChanged) {
       timerChanged = false;
-      modePick.prop("value", aiPace > 0 ? "vs\{aiPace}" : (timerOn ? "t\{timerLevel}" : "off"));
-      modePick.attr("class", aiPace > 0 || timerOn ? "on" : "");
+      modePick.prop("value", aiLevel >= 0 ? "vs\{aiLevel}" : (timerOn ? "t\{timerLevel}" : "off"));
+      modePick.attr("class", aiLevel >= 0 || timerOn ? "on" : "");
       if (canSave) { await page.sys.writeFile("coach-timer.txt", ((timerOn ? "on" : "off") + " level=\{timerLevel}").toBytes()); }
       // Turned on or changed mid-piece, the piece gets one whole cycle at the level, and nothing banked.
       if (piece >= 0 && !over) { timerCycle = pieceMs(timerLevel); }
@@ -1643,7 +1696,7 @@ export async i32 main(Page page) {
       lastSecond = -1;
     }
     // Hidden mid-game, the page pauses itself, so it comes back blurred rather than with the game showing.
-    if (!page.visible() && !paused && !introOpen && ((piece >= 0 && !over) || (aiPace > 0 && winner == 0))) { pauseAsked = true; }
+    if (!page.visible() && !paused && !introOpen && ((piece >= 0 && !over) || (aiLevel >= 0 && winner == 0))) { pauseAsked = true; }
     if (pauseAsked) {
       pauseAsked = false;
       if (!introOpen) {
@@ -1661,12 +1714,13 @@ export async i32 main(Page page) {
     aiCanvas.attr("class", paused ? "blurred" : "");
 
     // **The match**: its clock runs while play can go on; the AI places a piece when one is due (at most one a frame,
-    // so a frame spent judging does not bunch them up), and a lead of `LEAD_TO_WIN` held for `HOLD_MS` wins.
-    if (aiPace > 0 && winner == 0 && !introOpen && !redAskOpen && !paused && page.visible()) {
+    // so a frame spent judging does not bunch them up), and a lead of `LEAD_MS` held for `HOLD_MS` wins.
+    if (aiLevel >= 0 && winner == 0 && !introOpen && !redAskOpen && !paused && page.visible()) {
       matchMs += frameMs;
       if (!aiOver && matchMs >= aiDue) {
-        aiDue += 60000.0 / (aiPace as f64);
+        aiDue += pieceMs(aiLevel);
         i32 aiPiece = aiPieces.next();
+        aiBoard.linesMax = aiBoard.linesCleared + 130;
         Placement[] aps = aiBoard.placements(aiPiece);
         if (aps.len() == 0 || aiBoard.finished || aiBoard.maxHeight() > 15) {
           aiOver = true;
@@ -1683,8 +1737,26 @@ export async i32 main(Page page) {
         }
         aiDrawn = false;
       }
+      // Each score as it is first reached; then the lead: how long ago the leader first passed the trailer's score.
+      if (board.score > (youScores.len() == 0 ? 0 : youScores.get(youScores.len() - 1))) {
+        youScores.push(board.score);
+        youTimes.push(matchMs);
+      }
+      if (aiBoard.score > (aiScores.len() == 0 ? 0 : aiScores.get(aiScores.len() - 1))) {
+        aiScores.push(aiBoard.score);
+        aiTimes.push(matchMs);
+      }
       i32 lead = board.score - aiBoard.score;
-      i32 holder = lead >= LEAD_TO_WIN ? 1 : (lead <= 0 - LEAD_TO_WIN ? -1 : 0);
+      leadMs = 0.0;
+      if (lead != 0) {
+        Vec<i32> scores = lead > 0 ? youScores : aiScores;
+        Vec<f64> times = lead > 0 ? youTimes : aiTimes;
+        i32 behind = lead > 0 ? aiBoard.score : board.score;
+        i32 k = 0;
+        while (scores.get(k) <= behind) { k++; }
+        leadMs = lead > 0 ? matchMs - times.get(k) : times.get(k) - matchMs;
+      }
+      i32 holder = leadMs >= LEAD_MS ? 1 : (leadMs <= 0.0 - LEAD_MS ? -1 : 0);
       if (holder != leader) {
         leader = holder;
         leadSince = matchMs;
@@ -1703,38 +1775,38 @@ export async i32 main(Page page) {
         dirty = true;
       }
     }
-    if (aiPace > 0) {
+    if (aiLevel >= 0) {
       if (!aiDrawn) {
         aiDrawn = true;
         aiCanvas.pixels(10 * SMALL, ROWS * SMALL, render(aiColours, SMALL, 0, i32[](), i32[](), i32[](), false, false));
         aiScoreDd.text(thousands(aiBoard.score));
-        aiLinesDd.text("\{aiBoard.linesCleared}/130");
+        aiLinesDd.text("\{aiBoard.linesCleared}");
         aiPiecesDd.text("\{aiCount}" + (aiOver ? " · over" : ""));
       }
       i32 lead = board.score - aiBoard.score;
       matchYou.text("You \{thousands(board.score)}");
       matchAi.text("AI \{thousands(aiBoard.score)}");
-      f64 share = (lead as f64) / (LEAD_TO_WIN as f64);
+      f64 share = leadMs / LEAD_MS;
       if (share > 1.0) { share = 1.0; }
       if (share < -1.0) { share = -1.0; }
       f64 half = (share < 0.0 ? 0.0 - share : share) * 50.0;
       string fillAt = share >= 0.0 ? "left: 50%" : "left: \{(10.0 * (50.0 - half)).floor() / 10.0}%";
       leadFill.attr("style", fillAt + "; width: \{(10.0 * half).floor() / 10.0}%; background: " + (share >= 0.0 ? "#3fb27f" : "#ef5a52"));
-      string by = thousands(lead < 0 ? 0 - lead : lead);
-      if (winner == 1) { matchSay.text("You won: \{thousands(LEAD_TO_WIN)} ahead for ten seconds" + (over && aiOver ? ", or ahead at the end." : ".")); }
-      else if (winner == -1) { matchSay.text("The AI won: \{thousands(LEAD_TO_WIN)} ahead for ten seconds" + (over && aiOver ? ", or ahead at the end." : ".")); }
+      string by = "\{((leadMs < 0.0 ? 0.0 - leadMs : leadMs) / 100.0).floor() / 10.0} s";
+      if (winner == 1) { matchSay.text(over && aiOver ? "You won: ahead at the end." : "You won: 20 s ahead for ten seconds."); }
+      else if (winner == -1) { matchSay.text(over && aiOver ? "The AI won: ahead at the end." : "The AI won: 20 s ahead for ten seconds."); }
       else if (winner == 2) { matchSay.text("Level at the end: a draw."); }
       else if (leader != 0) {
         f64 left = (HOLD_MS - (matchMs - leadSince)) / 1000.0;
         matchSay.text((leader == 1 ? "You lead by \{by}: hold it " : "The AI leads by \{by}: it wins in ") + "\{(left * 10.0).ceil() / 10.0} s");
       } else if (lead == 0) {
-        matchSay.text("Level. Lead by \{thousands(LEAD_TO_WIN)} for ten seconds to win.");
+        matchSay.text("Level. Lead by 20 s for ten seconds to win.");
       } else {
-        matchSay.text((lead > 0 ? "You lead by \{by}" : "The AI leads by \{by}") + " · \{thousands(LEAD_TO_WIN)} for ten seconds wins");
+        matchSay.text((lead > 0 ? "You lead by \{by}" : "The AI leads by \{by}") + " · 20 s for ten seconds wins");
       }
     }
 
-    bool timing = timerOn && aiPace == 0 && !paused && !over && piece >= 0 && ps.len() > 0 && !introOpen && !redAskOpen && page.visible();
+    bool timing = timerOn && aiLevel < 0 && !paused && !over && piece >= 0 && ps.len() > 0 && !introOpen && !redAskOpen && page.visible();
     if (timing) {
       timerLeft -= frameMs;
       if (timerLeft <= 0.0) {
@@ -1784,7 +1856,7 @@ export async i32 main(Page page) {
       if (canSave) { await page.sys.writeFile("coach-dragged.txt", "dragged".toBytes()); }
     }
     dragHint.attr("class", !draggedEver && !introOpen && !over && piece >= 0 ? "draghint" : "draghint hidden");
-    bool timerShown = timerOn && aiPace == 0 && !introOpen;
+    bool timerShown = timerOn && aiLevel < 0 && !introOpen;
     timerRow.attr("class", timerShown ? "timer" : "timer hidden");
     // With a mouse, the time shows only in the rings by the pointer: the board's edge is for a finger, which has none.
     bool mouseUsed = !aimedByFinger && mousePointer != -2;
@@ -2077,7 +2149,7 @@ export async i32 main(Page page) {
         i32 span = ps.len() < NEARBY ? ps.len() : NEARBY;
         string how = "\"hint\":\{hint},\"input\":\"\{aimedByFinger ? "touch" : "mouse"}\",\"step\":\{cycle % span}"
                    + ",\"level\":\{timerOn ? timerLevel : -1},\"limit\":\{timerOn ? whole(timerLimit) : 0},\"bank\":\{timerOn ? whole(timerBank) : 0}"
-                   + ",\"lives\":\{timerOn ? lives : 0},\"ai\":\{aiPace}";
+                   + ",\"lives\":\{timerOn ? lives : 0},\"ai\":\{aiLevel}";
         // What is left of this piece's time goes to the next, up to one cycle.
         bankNext = timerOn ? (timerLeft < timerCycle ? (timerLeft > 0.0 ? timerLeft : 0.0) : timerCycle) : 0.0;
         Move m = Move(moves.len() + 1, board, colours, piece, ps, cs, q, la, k, page.now() - shownAt, how, sharing, false, 0, 0.0, 0);
@@ -2128,13 +2200,13 @@ export async i32 main(Page page) {
       } else {
         pieceLine.text("Piece \{pieceName(piece)} · \{ps.len()} placements");
       }
-      hintButton.attr("class", aiPace > 0 ? "hidden" : (hint ? "on" : ""));
+      hintButton.attr("class", aiLevel >= 0 ? "hidden" : (hint ? "on" : ""));
       scoreDd.text(thousands(board.score));
-      linesDd.text("\{board.linesCleared}/130");
+      linesDd.text(aiLevel >= 0 ? "\{board.linesCleared}" : "\{board.linesCleared}/130");
       piecesDd.text("\{moves.len()}");
       lostDd.text(judgedCount == 0 ? "—" : thousands(whole(lost)));
       accuracyDd.text(judgedCount == 0 ? "—" : "\{whole(100.0 * (bestCount as f64) / (judgedCount as f64))}%");
-      if (over && aiPace > 0 && winner != 0) {
+      if (over && aiLevel >= 0 && winner != 0) {
         overLine.text((winner == 1 ? "You won the match" : (winner == -1 ? "The AI won the match" : "The match was a draw"))
                       + ", \{thousands(board.score)} to \{thousands(aiBoard.score)}.");
       } else if (over) {
