@@ -2287,7 +2287,17 @@ export async i32 main(Page page) {
     bool mouseUsed = !aimedByFinger && mousePointer != -2;
     timeFrame.attr("class", timerShown && !mouseUsed ? "timeframe" : "timeframe hidden");
     bool ringShown = timerShown && !over && !aimedByFinger && mouseX >= 0.0;
-    timeRing.attr("class", ringShown ? "timering" : "timering hidden");
+    // In a match the ring by the pointer shows the lead instead: filling green as yours grows to a winning 20 s, red
+    // as the AI's does. Only by a mouse's pointer: a finger has none, and the bar over the board shows it too.
+    bool leadRing = aiLevel >= 0 && !introOpen && !over && winner == 0 && countdownMs <= 0.0 && !aimedByFinger && mouseX >= 0.0;
+    timeRing.attr("class", ringShown || leadRing ? "timering" : "timering hidden");
+    if (leadRing) {
+      f64 share = (leadMs < 0.0 ? 0.0 - leadMs : leadMs) / LEAD_MS;
+      if (share > 1.0) { share = 1.0; }
+      string degrees = "\{(share * 3600.0).floor() / 10.0}deg";
+      timeRing.attr("style", "left: \{(1000.0 * mouseX / ((10 * CELL) as f64)).floor() / 10.0}%; top: \{(1000.0 * mouseY / ((ROWS * CELL) as f64)).floor() / 10.0}%; background: conic-gradient("
+                    + (leadMs >= 0.0 ? "#3fb27f" : "#ef5a52") + " 0 \{degrees}, rgba(255, 255, 255, .2) \{degrees} 360deg)");
+    }
     // The bank is what is left beyond one cycle: it drains first, outside the ring and the edge.
     f64 bankShare = timerShown && !over && timerCycle > 0.0 ? (timerLeft - timerCycle) / timerCycle : 0.0;
     if (bankShare > 1.0) { bankShare = 1.0; }
