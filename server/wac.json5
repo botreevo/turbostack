@@ -1,7 +1,0 @@
-{
-  // The coach's server is a project of its own, so its dependencies are its own: wac's `crypto` and `json`
-  // namespaces, at the commit the `wac` that builds it was bootstrapped from.
-  imports: {
-    wac: { git: 'https://github.com/voltrevo/wac.git', ref: 'aaef775ca2d1d93f1706c520454cfadd0bf9d382' },
-  },
-}

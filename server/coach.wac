@@ -11,6 +11,8 @@
 //   else is refused.
 // - `TRUST_PROXY` (0): 1 when the server is reachable only through a reverse proxy that is not on loopback (one in
 //   another container), so that its `X-Forwarded-For` names each visitor for the per-address limits.
+// - `ROOM_SEED`, unset in production: a seed every room deals its pieces from, so that scripted players
+//   (`tools/roomplay.wac`) can be put in a room to try it out.
 // - `RETENTION_DAYS` (365): how long a game is kept, from when it started.
 // - `MAX_TOTAL_MB` (10240) and `MAX_PLAYER_MB` (20): how much it keeps in all and for one player.
 //
@@ -41,7 +43,7 @@
 // SameSite=Strict besides.
 //
 // **Limits**: a request must arrive within 10 s and is at most 16 KB (a move 8 KB); 256 connections at once; moves at
-// 2 a second (a burst of 20) and 5,000 a day for one player, and requests at 5 a second (a burst of 50) from one
+// 2 a second (a burst of 20) and 5,000 a day for one player, and requests at 20 a second (a burst of 100) from one
 // address, link codes tried at one every 5 s (a burst of 10) from one address and 5 a second in all; and the storage
 // limits above. Games older than `RETENTION_DAYS` are deleted once a day, and so are their lines in the history. Its log
 // says what was asked, how it was answered, and for which account (its directory under `players/` and its nickname);
@@ -55,6 +57,8 @@ import { Sys, Socket, TimedOut } from "std";
 import { Result, Vec, Map, hashString, stringEq } from "core";
 import { crypto.sha256 } from "wac";
 import { json.parse, json.JsonValue } from "wac";
+import { COUNTING, DONE, LOBBY, LOG_WIDTH, Match, PLAYING, Seat, quoted } from "./match.wac";
+import { BAD, MORE, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, Parsed, Reader, closeFrame, frame, handshake, textFrame, validKey } from "./ws.wac";
 
 /** The largest request taken, head and body, and the largest move. */
 static i32 MAX_REQUEST = 16384;
@@ -69,9 +73,9 @@ static i64 DAY_MS = 24 as i64 * 3600 as i64 * 1000 as i64;
 static f64 MOVE_RATE = 2.0;
 static f64 MOVE_BURST = 20.0;
 static i32 MOVES_A_DAY = 5000;
-/** Requests from one address: per second, and in a burst. */
-static f64 ADDRESS_RATE = 5.0;
-static f64 ADDRESS_BURST = 50.0;
+/** Requests from one address: per second, and in a burst. Enough for a room's worth of players in one household, each sharing moves. */
+static f64 ADDRESS_RATE = 20.0;
+static f64 ADDRESS_BURST = 100.0;
 /** Trying link codes: from one address, and in all. */
 static f64 LINK_RATE = 0.2;
 static f64 LINK_BURST = 10.0;
@@ -85,6 +89,49 @@ static i32 NICKNAME_CHARS = 24;
 static i32 NICKNAME_BYTES = 64;
 /** The earliest game start taken, 2026-01-01, so a move cannot name a game from any time it likes. */
 static i64 EARLIEST_START = 1767225600000 as i64;
+
+/** Rooms: how many at once, the sockets open to them in all and to one, and how long one waits for a frame. */
+static i32 MAX_ROOMS = 200;
+static i32 MAX_SOCKETS = 192;
+static i32 ROOM_SOCKETS = 40;
+static i32 SOCKET_IDLE_MS = 30000;
+/** Making rooms and opening sockets, from one address: per second, and in a burst. */
+static f64 ROOM_RATE = 0.05;
+static f64 ROOM_BURST = 5.0;
+static f64 JOIN_RATE = 0.5;
+static f64 JOIN_BURST = 20.0;
+/** A room's messages on one socket: per second, and in a burst. Not by address: a household plays from one. */
+static f64 SAY_RATE = 10.0;
+static f64 SAY_BURST = 60.0;
+/** How often a match's clock is looked at; and how long a room is kept with nobody in it, mid-match and otherwise. */
+static i32 TICK_MS = 250;
+static i64 MATCH_LEFT_MS = 3600000 as i64;
+static i64 ROOM_LEFT_MS = 600000 as i64;
+
+/** One WebSocket into a room: a player's, with their seat, or a spectator's, with none (-1). */
+struct Conn {
+  Socket sock;
+  i32 seat;
+  bool open;
+  /** The account's directory name, or "" for a browser with none. */
+  string account;
+  bool greeted;
+  string address;
+  /** What is waiting to be sent, in order, and whether something is sending it (`pump`). */
+  Vec<u8[]> queue;
+  bool pumping;
+}
+
+struct Room {
+  string code;
+  /** The match's name on disk, once it starts: random, so knowing a room's code does not find its record. */
+  string id;
+  Match game;
+  Vec<Conn> conns;
+  /** Since when nobody has been connected; 0 while someone is. */
+  i64 emptySince;
+  bool saved;
+}
 
 /** What the server was configured with, and what it remembers between requests. */
 struct Config {
@@ -117,6 +164,13 @@ struct Config {
   bool trustProxy;
   /** Accounts merged into another: the hash of each one's key, and the hash it was merged into (`DATA_DIR/merged/`). */
   Map<string, string> merged;
+  /** The page a room is watched on, if the server was given one. */
+  u8[] watch;
+  /** The rooms open now, by code, and how many sockets are open to them. */
+  Map<string, Room> rooms;
+  i32[] sockets;
+  /** The seed every room deals from, for trying rooms out with scripted players (`ROOM_SEED`); -1 for one of its own each. */
+  i64 roomSeed;
 }
 
 /** A request, as far as this server reads one. */
@@ -385,6 +439,15 @@ async void sweep(Sys sys, Config c, i64 now) {
     }
     if (left == 0) { await sys.files().remove(root + "/" + d, true); }
   }
+  // Matches' records go when they are as old.
+  auto records = await sys.files().readDir(c.dataDir + "/matches");
+  if (records.isOk()) {
+    for (string name in records.ok()!) {
+      i32 dash = name.indexOf("-");
+      i64 start = dash > 0 ? parseWhole(name.slice(0, dash)) : 0 as i64 - 1 as i64;
+      if (start >= 0 as i64 && start + c.retentionMs < now) { await sys.files().remove(c.dataDir + "/matches/" + name, false); }
+    }
+  }
   if (removed > 0) {
     // What is remembered of sizes and moves kept is read again from what is left.
     c.used.clear();
@@ -553,6 +616,13 @@ async Response deleteMyData(Sys sys, Config c, Request r) {
       files++;
       moves += (await lines(sys, dir + "/" + name)).len();
     }
+  }
+  // Their name and moves go from the record of every match they played, which the others in it keep.
+  string[] played = await lines(sys, dir + "/history.jsonl");
+  for (string row in played) {
+    auto h = parse(row.toBytes());
+    string name = h.isOk() ? (h.ok()!.member("match")?.text() ?? "") : "";
+    if (matchName(name)) { await scrub(sys, c, name, accountOf(c, hashed(id))); }
   }
   i64 size = await sizeOf(sys, dir);
   // Remembered first, so a move arriving from another browser while the files go is refused rather than kept.
@@ -923,6 +993,475 @@ async void merge(Sys sys, Config c, string from, string to, i64 now) {
   sys.stderr().write("merged: \{from} into \{to}\n".toBytes());
 }
 
+// ── Rooms ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+//
+// **A room is a match among people** (`server/match.wac` is its referee): made by a POST to `/api/room`, which answers
+// its code, six letters, and joined by anyone given the code, over a WebSocket at `/api/room/<code>`. There is no list
+// of rooms: the code, in an invite link, is the only way in. Whoever opens a socket hears everything the room does;
+// saying `hello` takes a seat, while the room is still gathering, or takes one back, by the token the seat was given
+// or by the browser's account. A socket that asks to watch, or arrives after the start with no seat, only listens.
+//
+// What a browser sends, a line of JSON each: `{"t":"hello","name":…,"token":…,"watch":0|1}`, `{"t":"start"}` from the
+// first seat, and `{"t":"move","n":…,"choice":…}`. What it hears: `room` (everything, on arriving), `you` (its seat),
+// `roster`, `count`, `go`, `piece` (its own, two ahead), `placed`, `lead`, `won`, `done`, and `no` with a reason.
+//
+// **Nobody is waited for.** A player whose connection drops keeps their seat and their board, and takes them back
+// whenever they return; the match goes on meanwhile, so being away costs what it costs in a race. A room nobody is
+// connected to is closed after an hour mid-match, placing everyone as they stand, and sooner otherwise.
+//
+// **A finished match is kept once**, in `DATA_DIR/matches/<start>-<id>.json` — a line for the match, then one for
+// each player: their account's directory (never sent to anyone), name, place, score — and `.moves.json` beside it,
+// each player's moves on a line. Every player with an account gets a line in their history naming it (`how: "room"`),
+// and `/api/match/<name>` shows it to them, and to nobody who was not in it. **Deleting an account takes its name and
+// its moves out of those records** (`scrub`); the others keep theirs, and see a player who has gone.
+
+/** A room's code as given, in capitals without dashes or spaces; "" when it is not one. */
+string normalRoom(string s) {
+  u8[] b = s.toBytes();
+  string out = "";
+  for (i32 i = 0; i < b.len(); i++) {
+    i32 x = b[i] as i32;
+    if (x == 45 || x == 32) { continue; }
+    if (x >= 97 && x <= 122) { x = x - 32; }
+    string ch = string.fromBytes([x as~ u8]);
+    if (LINK_LETTERS.indexOf(ch) < 0) { return ""; }
+    out += ch;
+  }
+  return out.len() == 6 ? out : "";
+}
+
+/** A new room, empty: its code. */
+async string newRoom(Sys sys, Config c, i64 now) {
+  string code = "";
+  while (code.len() == 0 || c.rooms.has(code)) {
+    u8[] b = (await sys.random().bytes(6)).unwrap();
+    code = "";
+    for (i32 i = 0; i < 6; i++) {
+      i32 x = (b[i] as i32) % 32;
+      code += LINK_LETTERS.slice(x, x + 1);
+    }
+  }
+  u8[] s = (await sys.random().bytes(4)).unwrap();
+  i32 seed = ((s[0] as i32) << 24) | ((s[1] as i32) << 16) | ((s[2] as i32) << 8) | (s[3] as i32);
+  if (c.roomSeed >= 0 as i64) { seed = c.roomSeed as~ i32; }
+  c.rooms.set(code, Room(code, await newId(sys), Match.create(seed), Vec.create(), now, false));
+  sys.stderr().write("room: made, \{c.rooms.len()} open\n".toBytes());
+  return code;
+}
+
+/** The most frames that wait for one socket: a listener further behind than that is let go. */
+static i32 MAX_QUEUED = 2000;
+
+/**
+ * Bytes for one socket, in the order they were given. Not waited for, so a slow listener holds nobody else up; but
+ * sends that are not waited for may reach the socket in any order, so each socket has a queue and one `pump`
+ * emptying it, a send at a time.
+ */
+void sendTo(Conn to, u8[] bytes) {
+  if (!to.open) { return; }
+  if (to.queue.len() >= MAX_QUEUED) {
+    to.open = false;
+    to.sock.close();
+    return;
+  }
+  to.queue.push(bytes);
+  if (!to.pumping) {
+    to.pumping = true;
+    pump(to);
+  }
+}
+
+async void pump(Conn to) {
+  while (to.open && to.queue.len() > 0) {
+    // Everything waiting goes as one send.
+    i32 n = 0;
+    for (i32 i = 0; i < to.queue.len(); i++) { n += to.queue.get(i).len(); }
+    u8[] all = u8[].filled(n, 0 as u8);
+    i32 at = 0;
+    for (i32 i = 0; i < to.queue.len(); i++) {
+      u8[] part = to.queue.get(i);
+      all.copyFrom(part, 0, at, part.len());
+      at += part.len();
+    }
+    to.queue.clear();
+    if ((await to.sock.send(all)).isErr()) { to.open = false; }
+  }
+  to.pumping = false;
+}
+
+/** A line to one socket. */
+void tell(Conn to, string line) { sendTo(to, textFrame(line)); }
+
+void tellAll(Room room, string line) {
+  for (i32 i = 0; i < room.conns.len(); i++) { tell(room.conns.get(i), line); }
+}
+
+/** What the match has to say, to everyone; and the match kept, once it is done. */
+void flush(Sys sys, Config c, Room room) {
+  Match m = room.game;
+  for (i32 i = 0; i < m.out.len(); i++) { tellAll(room, m.out.get(i)); }
+  m.out.clear();
+  if (m.state == DONE && !room.saved) {
+    room.saved = true;
+    // Not awaited: the room goes on answering while the files are written.
+    saveMatch(sys, c, room);
+  }
+}
+
+/** Each seat's sockets told where that seat is and what it may know of the pieces. */
+void dealAll(Room room) {
+  for (i32 i = 0; i < room.conns.len(); i++) {
+    Conn to = room.conns.get(i);
+    if (to.seat < 0) { continue; }
+    for (string line in room.game.deal(to.seat)) { tell(to, line); }
+  }
+}
+
+string youLine(Room room, Conn me) {
+  string token = me.seat >= 0 ? room.game.seats.get(me.seat).token : "";
+  return "{\"t\":\"you\",\"seat\":\{me.seat},\"token\":\"\{token}\",\"match\":\"\{room.id}\"}";
+}
+
+async void roomMessage(Sys sys, Config c, Room room, Conn me, u8[] payload) {
+  i64 now = (await sys.clock().nowMillis()).unwrap();
+  if (!take(c, "say \{me.sock.handle}", SAY_RATE, SAY_BURST, now)) {
+    // Said rather than dropped, so a page whose move went unheard knows to ask where it stands.
+    tell(me, "{\"t\":\"no\",\"n\":0,\"why\":\"Too fast.\"}");
+    return;
+  }
+  auto parsed = parse(payload);
+  if (parsed.isErr() || parsed.ok()!.object() is null) { return; }
+  JsonValue v = parsed.ok()!;
+  string t = v.member("t")?.text() ?? "";
+  Match m = room.game;
+  if (t == "hello") {
+    if (me.greeted) { return; }
+    me.greeted = true;
+    bool watch = (v.member("watch")?.number() ?? 0.0) != 0.0;
+    string token = v.member("token")?.text() ?? "";
+    if (token.len() != 32) { token = ""; }
+    if (!watch) {
+      i32 seat = m.seatOf(token, me.account);
+      if (seat < 0 && m.state == LOBBY) {
+        string? given = cleanNickname(v.member("name")?.text() ?? "");
+        string name = given is null || given!.len() == 0 ? "Player \{m.seats.len() + 1}" : given!;
+        seat = m.join(name, me.account, await newId(sys));
+      }
+      if (seat >= 0) {
+        me.seat = seat;
+        Seat s = m.seats.get(seat);
+        s.connected = s.connected + 1;
+      }
+    }
+    tell(me, youLine(room, me));
+    if (me.seat >= 0) {
+      tellAll(room, m.roster());
+      for (string line in m.deal(me.seat)) { tell(me, line); }
+    }
+    return;
+  }
+  if (me.seat < 0) { return; }
+  if (t == "start") {
+    // The first seat's to press, and whoever has left the room meanwhile is not waited for.
+    if (me.seat != 0 || m.state != LOBBY) { return; }
+    for (i32 i = m.seats.len() - 1; i >= 0; i--) {
+      if (m.seats.get(i).connected > 0) { continue; }
+      m.leave(i);
+      for (i32 k = 0; k < room.conns.len(); k++) {
+        Conn other = room.conns.get(k);
+        if (other.seat > i) { other.seat = other.seat - 1; }
+      }
+    }
+    for (i32 k = 0; k < room.conns.len(); k++) { tell(room.conns.get(k), youLine(room, room.conns.get(k))); }
+    tellAll(room, m.roster());
+    if (!m.start(now)) { tell(me, "{\"t\":\"no\",\"n\":0,\"why\":\"A match needs two players in the room.\"}"); }
+    flush(sys, c, room);
+    return;
+  }
+  if (t == "move") {
+    i64 n = wholeOf(v.member("n"));
+    i64 choice = wholeOf(v.member("choice"));
+    if (n < 1 as i64 || n > 1000000 as i64 || choice < 0 as i64 || choice > 1000 as i64) { return; }
+    string why = m.move(me.seat, n as~ i32, choice as~ i32, now);
+    if (why.len() > 0) {
+      tell(me, "{\"t\":\"no\",\"n\":\{n},\"why\":" + quoted(why) + "}");
+    } else {
+      for (string line in m.deal(me.seat)) { tell(me, line); }
+    }
+    flush(sys, c, room);
+  }
+}
+
+/** A request to open a socket into a room: refused as HTTP, or answered 101 and served until it closes. */
+async void roomUpgrade(Sys sys, Config c, Request r, Socket sock) {
+  i64 now = (await sys.clock().nowMillis()).unwrap();
+  string refusal = "";
+  i32 status = 0;
+  // A page on another site may open a socket here, and no preflight stops it, so the handshake's `Origin` is checked:
+  // against the site's own when the server knows it, else against the host the request named.
+  string origin = header(r, "origin");
+  string host = header(r, "host");
+  bool ours = c.origin.len() > 0 ? origin == c.origin : (origin.len() == 0 || origin == "http://" + host || origin == "https://" + host);
+  string key = header(r, "sec-websocket-key");
+  string code = normalRoom(r.path.slice(10, r.path.len()));
+  if (!ours) { status = 403; refusal = "Only the coach page may open a room."; }
+  else if (!take(c, "join " + r.address, JOIN_RATE, JOIN_BURST, now)) { status = 429; refusal = "Too many rooms tried: wait a minute."; }
+  else if (!validKey(key) || header(r, "sec-websocket-version") != "13") { status = 400; refusal = "Not a WebSocket handshake."; }
+  else if (code.len() == 0 || !c.rooms.has(code)) { status = 404; refusal = "There is no such room."; }
+  else if (c.sockets[0] >= MAX_SOCKETS || c.rooms.get(code)!.conns.len() >= ROOM_SOCKETS) { status = 503; refusal = "The room is full."; }
+  if (status != 0) {
+    await sock.send(written(text(status, refusal)));
+    sys.stderr().write("\{status} GET /api/room (socket)\n".toBytes());
+    return;
+  }
+  Room room = c.rooms.get(code)!;
+  string id = cookieId(r);
+  string account = id.len() > 0 && !(await deleted(sys, c, id)) ? accountOf(c, hashed(id)) : "";
+  if ((await sock.send(handshake(key))).isErr()) { return; }
+  sys.stderr().write("101 GET /api/room (socket)\n".toBytes());
+  Conn me = Conn(sock, -1, true, account, false, r.address, Vec.create(), false);
+  room.conns.push(me);
+  room.emptySince = 0 as i64;
+  c.sockets[0] = c.sockets[0] + 1;
+  tell(me, room.game.snapshot(now));
+  Reader reader = Reader.create(1024);
+  i32 quiet = 0;
+  bool going = true;
+  while (going) {
+    auto got = await sys.clock().within(sock.recv(), SOCKET_IDLE_MS);
+    if (got.isErr()) {
+      // Nothing for a while: asked whether it is still there, once, and let go if that too goes unanswered.
+      if (!(got.err()! is TimedOut) || quiet >= 1) { break; }
+      quiet++;
+      sendTo(me, frame(OP_PING, u8[]()));
+      continue;
+    }
+    match (got.ok()!) {
+      Data(bytes): { reader.push(bytes); }
+      default: { going = false; }
+    }
+    while (going) {
+      Parsed p = reader.next();
+      if (p.state == MORE) { break; }
+      if (p.state == BAD) {
+        sendTo(me, closeFrame(p.code));
+        going = false;
+        break;
+      }
+      quiet = 0;
+      if (p.frame.opcode == OP_PING) { sendTo(me, frame(OP_PONG, p.frame.payload)); }
+      else if (p.frame.opcode == OP_CLOSE) {
+        sendTo(me, closeFrame(1000));
+        going = false;
+      } else if (p.frame.opcode == OP_TEXT) { await roomMessage(sys, c, room, me, p.frame.payload); }
+    }
+  }
+  // What is already on its way (a close frame, most likely) goes before the socket does.
+  for (i32 waited = 0; waited < 20 && me.open && (me.pumping || me.queue.len() > 0); waited++) { await sys.clock().sleepMillis(10); }
+  me.open = false;
+  for (i32 i = 0; i < room.conns.len(); i++) {
+    if (room.conns.get(i).sock.handle == sock.handle) {
+      room.conns.swapRemove(i);
+      break;
+    }
+  }
+  c.sockets[0] = c.sockets[0] - 1;
+  if (me.seat >= 0 && me.seat < room.game.seats.len()) {
+    Seat s = room.game.seats.get(me.seat);
+    s.connected = s.connected - 1;
+    tellAll(room, room.game.roster());
+  }
+  if (room.conns.len() == 0) { room.emptySince = (await sys.clock().nowMillis()).unwrap(); }
+}
+
+/** The rooms' clock: counts in, places whoever has held a lead long enough, and closes the rooms nobody is in. */
+async void ticker(Sys sys, Config c) {
+  while (true) {
+    await sys.clock().sleepMillis(TICK_MS);
+    i64 now = (await sys.clock().nowMillis()).unwrap();
+    for (string code in c.rooms.keys()) {
+      Room? found = c.rooms.get(code);
+      if (found is null) { continue; }
+      Room room = found!;
+      Match m = room.game;
+      if (m.state == COUNTING || m.state == PLAYING) {
+        i32 was = m.state;
+        m.tick(now);
+        if (was == COUNTING && m.state == PLAYING) { dealAll(room); }
+        flush(sys, c, room);
+      }
+      if (room.conns.len() > 0 || room.emptySince == 0 as i64) { continue; }
+      i64 left = now - room.emptySince;
+      if (m.state == PLAYING && left > MATCH_LEFT_MS) {
+        m.close(now);
+        flush(sys, c, room);
+      }
+      if (m.state != PLAYING && left > ROOM_LEFT_MS) {
+        c.rooms.remove(code);
+        sys.stderr().write("room: closed, \{c.rooms.len()} open\n".toBytes());
+      }
+    }
+  }
+}
+
+/** Whether `s` could be a match's name on disk: `<start>-<id>`, digits, a dash, and 32 hex digits. */
+bool matchName(string s) {
+  u8[] b = s.toBytes();
+  i32 dash = s.indexOf("-");
+  if (dash < 1 || dash > 15 || b.len() != dash + 33) { return false; }
+  for (i32 i = 0; i < b.len(); i++) {
+    if (i == dash) { continue; }
+    i32 x = b[i] as i32;
+    bool digit = x >= 48 && x <= 57;
+    if (!(digit || (i > dash && x >= 97 && x <= 102))) { return false; }
+  }
+  return true;
+}
+
+/** A player's line in a match's record. The account comes first, so it is cut off what anyone is shown (`shown`). */
+string playerLine(string account, string name, bool gone, i64 place, i64 placedAt, i64 score, i64 cleared, i64 tetrises, i64 pieces, bool over) {
+  return "{\"account\":\"\{account}\",\"name\":" + jsonString(name) + ",\"gone\":\{gone},\"place\":\{place},\"placedAt\":\{placedAt}"
+       + ",\"score\":\{score},\"lines\":\{cleared},\"tetrises\":\{tetrises},\"pieces\":\{pieces},\"over\":\{over}}";
+}
+
+/** A player's line without its account, and whether it is the asker's. */
+string shown(string line, bool you) {
+  i32 at = line.indexOf(",\"name\":");
+  return "{\"you\":\{you}" + (at < 0 ? "}" : line.slice(at, line.len()));
+}
+
+string accountIn(string line) {
+  auto p = parse(line.toBytes());
+  return p.isOk() ? (p.ok()!.member("account")?.text() ?? "") : "";
+}
+
+/** A finished match written down, and added to the history of every player in it who has an account. */
+async void saveMatch(Sys sys, Config c, Room room) {
+  Match m = room.game;
+  string name = "\{m.startAt}-\{room.id}";
+  string summary = "{\"id\":\"\{name}\",\"start\":\{m.startAt},\"end\":\{m.endAt},\"of\":\{m.seats.len()}}\n";
+  string moves = "";
+  for (i32 i = 0; i < m.seats.len(); i++) {
+    Seat s = m.seats.get(i);
+    summary += playerLine(s.account, s.name, false, s.place as i64, s.placedAt, s.board.score as i64, s.board.linesCleared as i64,
+                          s.board.tetrises as i64, s.count() as i64, s.over) + "\n";
+    // Each move as its piece, which of the piece's placements, and when.
+    string row = "";
+    for (i32 k = 0; k < s.count(); k++) {
+      i32 at = k * LOG_WIDTH;
+      row += (k > 0 ? "," : "") + "\{s.log.get(at)},\{s.log.get(at + 1)},\{s.log.get(at + 5)}";
+    }
+    moves += "[" + row + "]\n";
+  }
+  string dir = c.dataDir + "/matches";
+  await sys.files().mkdir(dir, true);
+  bool kept = (await sys.files().writeFile(dir + "/" + name + ".json", summary.toBytes())).isOk()
+           && (await sys.files().writeFile(dir + "/" + name + ".moves.json", moves.toBytes())).isOk();
+  sys.stderr().write("match: \{m.seats.len()} players, \{kept ? "kept" : "could not be kept"}\n".toBytes());
+  if (!kept) { return; }
+  for (i32 i = 0; i < m.seats.len(); i++) {
+    Seat s = m.seats.get(i);
+    if (s.account.len() == 0) { continue; }
+    string account = accountOf(c, s.account);
+    auto gone = await sys.files().stat(c.dataDir + "/deleted/" + account);
+    if (gone.isOk() && gone.ok()!.exists) {
+      await scrub(sys, c, name, account);
+      continue;
+    }
+    string player = c.dataDir + "/players/" + account;
+    await sys.files().mkdir(player, true);
+    await appended(sys, player + "/history.jsonl",
+                   "{\"start\":\{m.startAt},\"seed\":0,\"end\":\{m.endAt},\"how\":\"room\",\"match\":\"\{name}\",\"place\":\{s.place},\"of\":\{m.seats.len()}"
+                   + ",\"pieces\":\{s.count()},\"score\":\{s.board.score},\"lines\":\{s.board.linesCleared},\"tetrises\":\{s.board.tetrises}}\n");
+    await resized(sys, c, player);
+  }
+}
+
+/** A match's record, for someone who played in it: `{"match":…,"players":[…]}`, each player without their account. */
+async Response matchRecord(Sys sys, Config c, Request r) {
+  string name = r.path.slice(11, r.path.len());
+  string id = cookieId(r);
+  if (!matchName(name) || id.len() == 0 || await deleted(sys, c, id)) { return text(404, "There is no such match."); }
+  string mine = accountOf(c, hashed(id));
+  string[] rows = await lines(sys, c.dataDir + "/matches/" + name + ".json");
+  bool played = false;
+  string players = "";
+  for (i32 i = 1; i < rows.len(); i++) {
+    string account = accountIn(rows[i]);
+    bool you = account.len() > 0 && accountOf(c, account) == mine;
+    if (you) { played = true; }
+    players += (i > 1 ? "," : "") + shown(rows[i], you);
+  }
+  // The same answer whether the match is not there or was not theirs.
+  if (!played) { return text(404, "There is no such match."); }
+  return jsonResponse(200, "{\"match\":" + rows[0] + ",\"players\":[" + players + "]}", string[]());
+}
+
+/** An account's name and moves taken out of a match's record: its place and score stay, as a player who has gone. */
+async void scrub(Sys sys, Config c, string name, string account) {
+  string path = c.dataDir + "/matches/" + name;
+  string[] rows = await lines(sys, path + ".json");
+  if (rows.len() == 0) { return; }
+  // Empty lines are dropped by `lines`, so the moves are read whole: a seat with no moves is still a line, `[]`.
+  string[] moved = await lines(sys, path + ".moves.json");
+  string summary = rows[0] + "\n";
+  string moves = "";
+  for (i32 i = 1; i < rows.len(); i++) {
+    string held = accountIn(rows[i]);
+    bool theirs = held.len() > 0 && accountOf(c, held) == account;
+    auto p = parse(rows[i].toBytes());
+    if (theirs && p.isOk()) {
+      JsonValue v = p.ok()!;
+      summary += playerLine("", "", true, wholeOf(v.member("place")), wholeOf(v.member("placedAt")), wholeOf(v.member("score")),
+                            wholeOf(v.member("lines")), wholeOf(v.member("tetrises")), wholeOf(v.member("pieces")),
+                            v.member("over")?.boolean() ?? false) + "\n";
+    } else {
+      summary += rows[i] + "\n";
+    }
+    moves += (theirs || i - 1 >= moved.len() ? "[]" : moved[i - 1]) + "\n";
+  }
+  await sys.files().writeFile(path + ".json", summary.toBytes());
+  await sys.files().writeFile(path + ".moves.json", moves.toBytes());
+}
+
+/**
+ * A match against the AI, finished, for the account's history: the page says how it went — `{"start", "seed",
+ * "level", "won" (1 won, 0 lost, 2 a draw), "score", "ai", "lines", "tetrises", "pieces"}` — as it says everything
+ * about a game played alone. Told twice of the same match, it is kept once.
+ */
+async Response aiMatch(Sys sys, Config c, Request r, string id, i64 now) {
+  if (!take(c, "game " + id, MOVE_RATE, MOVE_BURST, now)) { return text(429, "Matches are arriving too fast."); }
+  auto parsed = parse(r.body);
+  if (parsed.isErr() || parsed.ok()!.object() is null) { return text(400, "A match is one JSON object."); }
+  JsonValue v = parsed.ok()!;
+  i64 start = wholeOf(v.member("start"));
+  i64 seed = wholeOf(v.member("seed"));
+  i64 level = wholeOf(v.member("level"));
+  i64 won = wholeOf(v.member("won"));
+  i64 score = wholeOf(v.member("score"));
+  i64 ai = wholeOf(v.member("ai"));
+  i64 cleared = wholeOf(v.member("lines"));
+  i64 tetrises = wholeOf(v.member("tetrises"));
+  i64 pieces = wholeOf(v.member("pieces"));
+  if (start < EARLIEST_START || start > now + DAY_MS || seed < 0 as i64 || level < 0 as i64 || level > 29 as i64 || won < 0 as i64 || won > 2 as i64
+      || score < 0 as i64 || ai < 0 as i64 || cleared < 0 as i64 || tetrises < 0 as i64 || pieces < 0 as i64) {
+    return text(400, "A match names its start, seed, level and result, and both scores.");
+  }
+  string dir = playerDir(c, id);
+  string[] history = await lines(sys, dir + "/history.jsonl");
+  for (string row in history) {
+    auto h = parse(row.toBytes());
+    if (h.isOk() && wholeOf(h.ok()!.member("start")) == start && (h.ok()!.member("how")?.text() ?? "") == "ai") { return empty(string[]()); }
+  }
+  if (await usedBy(sys, c, dir) + (400 as i64) > c.maxPlayer) { return text(503, "The server keeps no more for this account."); }
+  await sys.files().mkdir(dir, true);
+  await appended(sys, dir + "/history.jsonl",
+                 "{\"start\":\{start},\"seed\":\{seed},\"end\":\{now},\"how\":\"ai\",\"level\":\{level},\"won\":\{won},\"pieces\":\{pieces}"
+                 + ",\"score\":\{score},\"ai\":\{ai},\"lines\":\{cleared},\"tetrises\":\{tetrises}}\n");
+  await resized(sys, c, dir);
+  return empty(string[]());
+}
+
 // ── Routes ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Whether a POST came from this site's own page: its `x-coach` header, and its `Origin` when the server knows its own. */
@@ -942,6 +1481,10 @@ async Response handle(Sys sys, Config c, Request r) {
     if ((r.path == "/about" || r.path == "/about.html") && c.about.len() > 0) {
       return Response(200, "text/html; charset=utf-8", c.about, string[]());
     }
+    if ((r.path == "/watch" || r.path == "/watch.html") && c.watch.len() > 0) {
+      return Response(200, "text/html; charset=utf-8", c.watch, string[]());
+    }
+    if (startsWith(r.path, "/api/match/")) { return await matchRecord(sys, c, r); }
     if (r.path == "/health") { return jsonResponse(200, "{\"ok\":true}", string[]()); }
     if (r.path == "/api/me") {
       string id = cookieId(r);
@@ -974,6 +1517,11 @@ async Response handle(Sys sys, Config c, Request r) {
     if (id.len() == 0 || await deleted(sys, c, id)) { id = await newId(sys); }
     return jsonResponse(200, "{\"code\":\"\{shownCode(id)}\"}", [setId(id, ID_SECONDS)]);
   }
+  if (r.path == "/api/room") {
+    if (!take(c, "room " + r.address, ROOM_RATE, ROOM_BURST, now)) { return text(429, "Too many rooms made: wait a minute."); }
+    if (c.rooms.len() >= MAX_ROOMS) { return text(503, "Every room is taken just now."); }
+    return jsonResponse(200, "{\"room\":\"\{await newRoom(sys, c, now)}\"}", string[]());
+  }
   if (r.path == "/api/unshare") { return empty([setId("", 0 as i64)]); }
   if (r.path == "/api/code") {
     // An account key, or a link code from a device signed in to the account: either way this browser joins it.
@@ -995,7 +1543,7 @@ async Response handle(Sys sys, Config c, Request r) {
     if (had.len() > 0 && !(await deleted(sys, c, had))) { await merge(sys, c, accountOf(c, hashed(had)), accountOf(c, hashed(id)), now); }
     return jsonResponse(200, await meJson(sys, c, id), [setId(id, ID_SECONDS)]);
   }
-  if (r.path == "/api/link-code" || r.path == "/api/nickname" || r.path == "/api/game/move" || r.path == "/api/game/end") {
+  if (r.path == "/api/link-code" || r.path == "/api/nickname" || r.path == "/api/game/move" || r.path == "/api/game/end" || r.path == "/api/game/ai-match") {
     string id = cookieId(r);
     if (id.len() == 0) { return text(403, "This browser has no account."); }
     if (await deleted(sys, c, id)) { return Response(403, "text/plain; charset=utf-8", "This account was deleted.".toBytes(), [setId("", 0 as i64)]); }
@@ -1005,6 +1553,7 @@ async Response handle(Sys sys, Config c, Request r) {
     }
     if (r.path == "/api/nickname") { return await setNickname(sys, c, r, id); }
     if (r.path == "/api/game/move") { return await gameMove(sys, c, r, id, now); }
+    if (r.path == "/api/game/ai-match") { return await aiMatch(sys, c, r, id, now); }
     return await gameEnd(sys, c, r, id, now);
   }
   if (r.path == "/api/my-data") { return await myData(sys, c, r); }
@@ -1112,6 +1661,12 @@ async void connection(Sys sys, Config c, Socket sock) {
     sys.stderr().write("\{got.err()!} (unread)\n".toBytes());
   } else {
     Request r = got.ok()!;
+    if (r.method == "GET" && startsWith(r.path, "/api/room/") && lower(header(r, "upgrade")) == "websocket") {
+      await roomUpgrade(sys, c, r, sock);
+      sock.close();
+      c.open[0] = c.open[0] - 1;
+      return;
+    }
     Response res = await handle(sys, c, r);
     if (r.method == "HEAD") { res.body = u8[](); }
     await sock.send(written(res));
@@ -1131,8 +1686,8 @@ async string env(Sys sys, string name, string otherwise) {
 
 export async i32 main(Sys sys) {
   string[] args = sys.args();
-  if (args.len() < 1 || args.len() > 2) {
-    sys.stderr().write("usage: coach.wac <coach.html> [about.html]\n".toBytes());
+  if (args.len() < 1 || args.len() > 3) {
+    sys.stderr().write("usage: coach.wac <coach.html> [about.html] [watch.html]\n".toBytes());
     return 2;
   }
   auto page = await sys.files().readFile(args[0]);
@@ -1141,6 +1696,7 @@ export async i32 main(Sys sys) {
     return 1;
   }
   u8[] about = args.len() > 1 ? (await sys.files().readFile(args[1])).orElse(u8[]()) : u8[]();
+  u8[] watch = args.len() > 2 ? (await sys.files().readFile(args[2])).orElse(u8[]()) : u8[]();
   i64 port = parseWhole(await env(sys, "PORT", "8080"));
   i64 days = parseWhole(await env(sys, "RETENTION_DAYS", "365"));
   i64 totalMb = parseWhole(await env(sys, "MAX_TOTAL_MB", "10240"));
@@ -1153,13 +1709,16 @@ export async i32 main(Sys sys) {
   while (origin.len() > 0 && origin.slice(origin.len() - 1, origin.len()) == "/") { origin = origin.slice(0, origin.len() - 1); }
   bool trustProxy = (await env(sys, "TRUST_PROXY", "0")) == "1";
   i64 mb = 1048576 as i64;
+  i64 roomSeed = parseWhole(await env(sys, "ROOM_SEED", ""));
   Config c = Config(await env(sys, "DATA_DIR", "data"), origin, days * DAY_MS, totalMb * mb, playerMb * mb, page.ok()!, about,
                     i64[].filled(1, 0 as i64), Map.create(hashString, stringEq), Map.create(hashString, stringEq),
                     Map.create(hashString, stringEq), Map.create(hashString, stringEq), Map.create(hashString, stringEq),
                     Map.create(hashString, stringEq), i64[].filled(1, 0 as i64), i64[].filled(1, 0 as i64), i32[].filled(1, 0),
-                    Map.create(hashString, stringEq), Map.create(hashString, stringEq), trustProxy, Map.create(hashString, stringEq));
+                    Map.create(hashString, stringEq), Map.create(hashString, stringEq), trustProxy, Map.create(hashString, stringEq),
+                    watch, Map.create(hashString, stringEq), i32[].filled(1, 0), roomSeed);
   auto made = await sys.files().mkdir(c.dataDir + "/players", true);
   if (made.isOk()) { made = await sys.files().mkdir(c.dataDir + "/deleted", true); }
+  if (made.isOk()) { made = await sys.files().mkdir(c.dataDir + "/matches", true); }
   if (made.isErr()) {
     sys.stderr().write("coach.wac: cannot make \{c.dataDir}/players\n".toBytes());
     return 1;
@@ -1179,6 +1738,8 @@ export async i32 main(Sys sys) {
     return 1;
   }
   sys.stderr().write("coach.wac: listening on \{bind}:\{bound.ok()!.port}, \{c.total[0] / mb} MB kept in \{c.dataDir}\n".toBytes());
+  // Not awaited: the rooms' clock runs beside the connections.
+  ticker(sys, c);
   while (true) {
     auto took = await bound.ok()!.accept();
     if (took.isErr()) { continue; }
