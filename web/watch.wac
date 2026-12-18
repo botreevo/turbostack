@@ -66,7 +66,7 @@ static string STYLE = """
   .big.hidden { display: none; }
   .graph { display: flex; justify-content: center; }
   /* Drawn small and shown large: a television is read from across the room. */
-  .graph svg { zoom: 1.7; }
+  .graph svg { zoom: 1.7; overflow: visible; margin-bottom: 2.5vh; }
   .ask { flex: 1; display: grid; place-items: center; }
   .ask div { display: flex; gap: 1vw; font-size: 3vh; }
   .ask input, .ask button { font: inherit; padding: 1vh 1.5vw; border-radius: 1vh; border: 1px solid var(--rule); background: var(--card); color: var(--text); }
