@@ -1,0 +1,202 @@
+// A room's match: who is placed, when, and what the referee will and will not take.
+
+import { Check } from "./check.wac";
+import { Board, Placement } from "../src/board.wac";
+import { Pieces } from "../src/game.wac";
+import { COUNT_MS, DONE, LOBBY, MAX_SEATS, Match, PLAYING, Seat } from "../server/match.wac";
+
+/** A match of `n` seats, started at time 0: its first piece is at `COUNT_MS`. */
+Match started(i32 n) {
+  Match m = Match.create(7);
+  for (i32 i = 0; i < n; i++) { m.join("p\{i}", "", "t\{i}"); }
+  m.start(0 as i64);
+  m.tick(COUNT_MS);
+  m.out.clear();
+  return m;
+}
+
+/** A seat's score set, as if it had been reached at `at`. */
+void scored(Match m, i32 seat, i32 score, i64 at) {
+  Seat s = m.seats.get(seat);
+  s.board.score = score;
+  s.scoredAt = at;
+}
+
+void ended(Match m, i32 seat) {
+  Seat s = m.seats.get(seat);
+  s.over = true;
+}
+
+bool said(Match m, string part) {
+  for (i32 i = 0; i < m.out.len(); i++) { if (m.out.get(i).indexOf(part) >= 0) { return true; } }
+  return false;
+}
+
+export string test_a_room_gathers_then_counts_in() {
+  Check t = Check.create();
+  Match m = Match.create(1);
+  t.ok(m.join("ann", "", "a") == 0, "the first seat");
+  t.ok(!m.start(0 as i64), "one player is no match");
+  t.ok(m.join("bob", "acct", "b") == 1, "the second seat");
+  t.ok(m.seatOf("a", "") == 0 && m.seatOf("", "acct") == 1 && m.seatOf("x", "") == -1, "seats are found by token or account");
+  t.ok(m.seatOf("", "") == -1, "nothing finds nobody");
+  t.ok(m.move(0, 1, 0, 0 as i64) != "", "no moves before the start");
+  t.ok(m.start(1000 as i64) && said(m, "\"t\":\"count\""), "the count in");
+  t.ok(m.join("cy", "", "c") == -1, "nobody joins once it has started");
+  m.tick(1000 as i64 + COUNT_MS - 1 as i64);
+  t.ok(m.state != PLAYING && m.deal(0).len() == 0, "no pieces during the count");
+  m.tick(1000 as i64 + COUNT_MS);
+  t.ok(m.state == PLAYING && said(m, "\"t\":\"go\""), "go");
+  return t.report();
+}
+
+export string test_a_room_holds_eight() {
+  Check t = Check.create();
+  Match m = Match.create(1);
+  for (i32 i = 0; i < MAX_SEATS; i++) { t.ok(m.join("p", "", "t\{i}") == i, "seat \{i}"); }
+  t.ok(m.join("p", "", "late") == -1, "the ninth is turned away");
+  m.leave(2);
+  t.ok(m.seats.len() == MAX_SEATS - 1 && m.seatOf("t3", "") == 2, "a seat left before the start closes up");
+  return t.report();
+}
+
+export string test_moves_are_played_by_the_rules_on_the_seeds_pieces() {
+  Check t = Check.create();
+  Match m = started(2);
+  Pieces want = Pieces.seeded(7);
+  i32 first = want.next();
+  i32 second = want.next();
+  string[] dealt = m.deal(0);
+  t.ok(dealt.len() == 2 && dealt[0] == "{\"t\":\"piece\",\"n\":1,\"piece\":\{first}}", dealt[0]);
+  t.ok(dealt[1] == "{\"t\":\"piece\",\"n\":2,\"piece\":\{second}}", dealt[1]);
+  Placement[] ps = Board.empty(130).placements(first);
+  t.ok(m.move(0, 1, ps.len(), COUNT_MS) != "", "a choice past the last");
+  t.ok(m.move(0, 2, 0, COUNT_MS) != "", "a move out of turn");
+  t.ok(m.move(0, 1, 3, COUNT_MS + 500 as i64) == "", "a move");
+  t.ok(said(m, "\"t\":\"placed\",\"seat\":0,\"n\":1,\"piece\":\{first},\"grid\":\{ps[3].grid},\"row\":\{ps[3].row},\"col\":\{ps[3].col}"), "everyone hears it");
+  t.ok(said(m, "\"ms\":500"), "timed by the match's clock");
+  t.ok(m.move(0, 1, 3, COUNT_MS + 900 as i64) == "" && m.seats.get(0).count() == 1, "the same move again is the same move");
+  t.ok(m.move(0, 1, 4, COUNT_MS + 900 as i64) != "", "but not another in its place");
+  t.ok(m.deal(0)[0].indexOf("\"n\":2") > 0 && m.deal(1)[0].indexOf("\"n\":1") > 0, "each seat is dealt from where it is");
+  // The other seat gets the same pieces.
+  t.ok(m.move(1, 1, 0, COUNT_MS + 1000 as i64) == "" && said(m, "\"seat\":1,\"n\":1,\"piece\":\{first}"), "the same first piece");
+  return t.report();
+}
+
+export string test_a_snapshot_replays_to_the_same_board() {
+  Check t = Check.create();
+  Match m = started(2);
+  Board mine = Board.empty(130);
+  for (i32 n = 1; n <= 12; n++) {
+    i32 piece = m.pieceAt(n - 1);
+    Placement[] ps = mine.placements(piece);
+    i32 k = (n * 5) % ps.len();
+    mine = mine.after(ps[k]);
+    t.ok(m.move(0, n, k, COUNT_MS + (n * 100) as i64) == "", "move \{n}");
+  }
+  t.ok(m.seats.get(0).board.compact() == mine.compact(), "the referee's board is the player's");
+  string snap = m.snapshot(COUNT_MS + 5000 as i64);
+  t.ok(snap.indexOf("\"state\":\{PLAYING}") > 0 && snap.indexOf("\"ms\":5000") > 0, "state and clock");
+  t.ok(snap.indexOf("\"name\":\"p0\"") > 0 && snap.indexOf("\"moves\":[]") > 0, "both seats, one with no moves");
+  return t.report();
+}
+
+export string test_first_place_takes_a_lead_held() {
+  Check t = Check.create();
+  Match m = started(3);
+  // At 60 s: 4,800 against 1,200 is (6000 − 2400) / 6000 of a minute, 36 s ahead.
+  scored(m, 0, 4800, 50000 as i64);
+  scored(m, 1, 1200, 40000 as i64);
+  m.tick(COUNT_MS + 60000 as i64);
+  t.ok(m.leader == 0 && said(m, "\"t\":\"lead\",\"seat\":0,\"since\":60000"), "the lead is taken");
+  t.ok(m.placed == 0, "but not yet a place");
+  m.tick(COUNT_MS + 69999 as i64);
+  t.ok(m.placed == 0, "not at 9.999 s");
+  m.out.clear();
+  m.tick(COUNT_MS + 70000 as i64);
+  t.ok(m.seats.get(0).place == 1 && said(m, "\"t\":\"won\",\"seat\":0,\"place\":1,\"ms\":70000"), "first place at ten seconds");
+  t.ok(m.move(0, 1, 0, COUNT_MS + 70001 as i64) != "", "placed, they stop");
+  t.ok(m.deal(0).len() == 0, "and are dealt no more");
+  // Second against third: 2,400 against 1,200 at 70 s is 35 s, but the hold starts again.
+  t.ok(m.leader == 1 && m.leadSince == 70000 as i64 && m.placed == 1, "the next two start their own ten seconds");
+  m.tick(COUNT_MS + 79999 as i64);
+  t.ok(m.placed == 1, "not yet");
+  m.tick(COUNT_MS + 80000 as i64);
+  t.ok(m.seats.get(1).place == 2 && m.seats.get(2).place == 3, "second, and so third");
+  t.ok(m.state == DONE && said(m, "\"t\":\"done\""), "the match is done");
+  return t.report();
+}
+
+export string test_a_lead_lost_starts_again() {
+  Check t = Check.create();
+  Match m = started(2);
+  scored(m, 0, 4800, 1000 as i64);
+  m.tick(COUNT_MS + 60000 as i64);
+  t.ok(m.leader == 0, "a lead");
+  // The other catches up to within 20 s: (6000 − 4800) / 6000 of 65 s is 13 s.
+  scored(m, 1, 3600, 64000 as i64);
+  m.tick(COUNT_MS + 65000 as i64);
+  t.ok(m.leader == -1 && m.placed == 0, "lost");
+  // And falls back: (7200 − 4800) / 7200 of 69 s is 23 s.
+  scored(m, 0, 6000, 68000 as i64);
+  m.tick(COUNT_MS + 69000 as i64);
+  t.ok(m.leader == 0 && m.leadSince == 69000 as i64, "taken again, from now");
+  m.tick(COUNT_MS + 75000 as i64);
+  t.ok(m.placed == 0, "the first lead's seconds do not count");
+  m.tick(COUNT_MS + 79000 as i64);
+  t.ok(m.seats.get(0).place == 1 && m.seats.get(1).place == 2 && m.state == DONE, "held this time");
+  return t.report();
+}
+
+export string test_an_early_lead_is_worth_little() {
+  Check t = Check.create();
+  Match m = started(2);
+  // A single after 10 s: 40 / 1240 of 10 s, a third of a second.
+  scored(m, 0, 40, 9000 as i64);
+  m.tick(COUNT_MS + 10000 as i64);
+  t.ok(m.leader == -1, "no lead to speak of");
+  return t.report();
+}
+
+export string test_everyone_topped_out_is_placed_by_score() {
+  Check t = Check.create();
+  Match m = started(3);
+  scored(m, 0, 300, 5000 as i64);
+  scored(m, 1, 400, 9000 as i64);
+  scored(m, 2, 400, 7000 as i64);
+  ended(m, 0);
+  ended(m, 1);
+  m.tick(COUNT_MS + 12000 as i64);
+  t.ok(m.placed == 0 && m.state == PLAYING, "one still plays");
+  ended(m, 2);
+  m.tick(COUNT_MS + 13000 as i64);
+  t.ok(m.state == DONE, "all over: done");
+  t.ok(m.seats.get(2).place == 1 && m.seats.get(1).place == 2 && m.seats.get(0).place == 3, "by score, the sooner of two the same first");
+  return t.report();
+}
+
+export string test_a_player_who_stacks_into_the_red_is_over() {
+  Check t = Check.create();
+  Match m = started(2);
+  // Always the first placement: the pieces pile up on the left until the stack is too high.
+  i32 n = 0;
+  while (!m.seats.get(0).over && n < 200) {
+    n++;
+    t.ok(m.move(0, n, 0, COUNT_MS + (n * 10) as i64) == "", "move \{n}");
+  }
+  t.ok(m.seats.get(0).over && n < 200, "over after \{n} pieces");
+  t.ok(said(m, "\"over\":true"), "and everyone is told");
+  t.ok(m.move(0, n + 1, 0, COUNT_MS + 5000 as i64) != "", "no more moves");
+  t.ok(m.deal(0).len() == 0, "no more pieces");
+  t.ok(m.state == PLAYING, "the other plays on");
+  return t.report();
+}
+
+export string test_a_left_room_is_closed_as_it_stands() {
+  Check t = Check.create();
+  Match m = started(3);
+  scored(m, 1, 100, 1000 as i64);
+  m.close(COUNT_MS + 2000 as i64);
+  t.ok(m.state == DONE && m.seats.get(1).place == 1 && m.seats.get(0).place == 2 && m.seats.get(2).place == 3, "placed as they stand");
+  return t.report();
+}
