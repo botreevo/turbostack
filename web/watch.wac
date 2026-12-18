@@ -39,7 +39,14 @@ static string STYLE = """
   .grid { flex: 1; min-height: 0; display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 2vh 2vw; }
   .tile { display: flex; flex-direction: column; align-items: center; gap: .6vh; }
   .tile canvas { height: 62vh; aspect-ratio: 10 / 16; border-radius: .8vh; image-rendering: pixelated; box-shadow: 0 0 0 .25vh var(--rule); }
-  .grid.two .tile canvas { height: 31vh; }
+  .grid.two .tile canvas { height: 28vh; }
+  /* Two rows: three to a row for five or six boards, four for seven or eight. */
+  .grid.two .tile { flex: 0 0 30%; }
+  .grid.two.wide .tile { flex: 0 0 22%; }
+  /* The match over, the boards give room to the graph under them. */
+  .grid.over .tile canvas { height: 44vh; }
+  .grid.two.over .tile canvas { height: 19vh; }
+  .grid.two ~ .graph svg { zoom: 1.4; }
   .tile.away canvas { opacity: .45; }
   .tile.placed canvas { box-shadow: 0 0 0 .5vh var(--great); }
   .tile.pair canvas { box-shadow: 0 0 0 .4vh var(--accent); }
@@ -58,7 +65,8 @@ static string STYLE = """
          text-shadow: 0 0 6vh rgb(0 0 0 / .8); }
   .big.hidden { display: none; }
   .graph { display: flex; justify-content: center; }
-  .graph svg { width: 62vw; height: auto; max-height: 26vh; }
+  /* Drawn small and shown large: a television is read from across the room. */
+  .graph svg { zoom: 1.7; }
   .ask { flex: 1; display: grid; place-items: center; }
   .ask div { display: flex; gap: 1vw; font-size: 3vh; }
   .ask input, .ask button { font: inherit; padding: 1vh 1.5vw; border-radius: 1vh; border: 1px solid var(--rule); background: var(--card); color: var(--text); }
@@ -230,7 +238,7 @@ export async i32 main(Page page) {
       where.appendText(heard && room.state == LOBBY ? "" : " · \{shownHome}#room-\{code}");
     }
     lobby.attr("class", heard && room.state == LOBBY ? "lobby" : "lobby hidden");
-    grid.attr("class", heard && room.state != LOBBY ? (room.seats.len() > 4 ? "grid two" : "grid") : "grid hidden");
+    grid.attr("class", heard && room.state != LOBBY ? ((room.seats.len() > 6 ? "grid two wide" : (room.seats.len() > 4 ? "grid two" : "grid")) + (room.state == DONE ? " over" : "")) : "grid hidden");
     f64 ms = room.ms(now);
     clockEl.text(heard && room.state >= PLAYING ? clock(ms) : (sock.len() == 0 && code.len() > 0 && heard ? "reconnecting…" : ""));
 
@@ -334,7 +342,8 @@ export async i32 main(Page page) {
         Rival r = room.seats.get(i);
         result += (result.len() > 0 ? " · " : "") + "\{ordinal(r.place)} \{nameOf(r)} \{thousands(r.board.score)}";
       }
-      say.text("Final: " + result);
+      // With two rows of boards the places are under each one, and the line would not fit.
+      say.text(room.seats.len() > 4 ? "Final standings" : "Final: " + result);
     }
     if (room.state == PLAYING && now < room.countUntil + 700.0 && ms < 1500.0) { bigText = "Go"; }
     big.text(bigText);
@@ -353,8 +362,6 @@ export async i32 main(Page page) {
         tm[i] = room.seats.get(i).times;
       }
       drawRace(graph, who, sc, tm, ms, 560.0, 130.0);
-      // Drawn small and shown large: a television is read from across the room.
-      graph.attr("viewBox", "0 0 560 130");
     }
     graphBox.attr("class", room.state == DONE && graphed ? "graph" : "graph hidden");
     if (!heard && trouble.len() > 0) {
