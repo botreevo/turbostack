@@ -45,8 +45,9 @@
 // **A match against the AI** (the Mode menu): both play the same pieces, each on their own board, with no timer, and
 // whoever leads by 20 seconds, and keeps that lead for ten seconds running, wins. A lead is measured in time, at the
 // leader's own pace: it is how long ago the leader's score first passed the trailer's, so it grows by a second a
-// second until the trailer scores. The AI plays the judge's greedy choice, a piece every timer cycle of its NES level,
-// so its difficulty is its level; hints are off. It is told 130 lines remain, whatever it has cleared: the model plays
+// second until the trailer scores. The AI chooses as the judge does, looking a piece ahead from its three best, in a
+// worker of its own so the page never waits for it (`aiMoves`), and places a piece every timer cycle of its NES
+// level, so its difficulty is its level; hints are off. It is told 130 lines remain, whatever it has cleared: the model plays
 // differently near the end of its 130-line game, and a match has no end in lines. When both games are over without a
 // winner, the higher score wins. A match is not saved to the account to resume, since the AI's game and the clock
 // would not come back with it; its moves are still kept, and shared, marked with the AI's level.
@@ -67,12 +68,13 @@
 // a link code to come back to; Delete my data deletes it, here and on the server.
 
 import { Page, Element, ElementEvent, Listen, Origin, Sound, Voice } from "web";
-import { Result, Vec } from "core";
+import { Read, Result, Ticket, Vec } from "core";
+import { Authority, HostFault, Input, Launch, Output, Sys } from "std";
 import { Device, loadWeights } from "tensor";
 import { Board, Placement, pieceName, MIN_TOP } from "../src/board.wac";
 import { Pieces } from "../src/game.wac";
 import { lookahead } from "../src/lookahead.wac";
-import { finalScoresOf } from "../src/selfplay.wac";
+import { dualLook, finalScoresOf } from "../src/selfplay.wac";
 import { ValueConfig, ValueNet } from "../src/value.wac";
 import { parseInt, parseNumber, splitOn } from "../src/text.wac";
 import { dualWeights } from "./dualweights.wac";
@@ -766,6 +768,59 @@ static string STYLE = """
     h1 { font-size: 1.5rem; }
   }
 """;
+
+/**
+ * The match AI's move: of `piece`'s placements on `b`, the one the judge would choose — ranked by head 0, the three
+ * best looked at a piece deeper by head 1 (`dualLook`), as the judge and `tools/cycle.wac` play. The board is told 130
+ * lines remain, whatever it has cleared: the model plays differently near the end of its 130-line game, and a match
+ * has no end in lines.
+ */
+i32 aiChoice(Device d, ValueNet net, Board b, i32 piece) {
+  b.linesMax = b.linesCleared + 130;
+  Placement[] aps = b.placements(piece);
+  Board[] cs = Board[].filled(aps.len(), b);
+  for (i32 k = 0; k < aps.len(); k++) { cs[k] = b.after(aps[k]); }
+  f32[] v = dualLook(d, net, cs, 3);
+  i32 best = 0;
+  for (i32 k = 1; k < v.len(); k++) { if (v[k] > v[best]) { best = k; } }
+  return best;
+}
+
+/**
+ * **The match AI, in a worker of its own** (the page is built `--spawn aiMoves`), so its look ahead — about 140 ms a
+ * move on one core, twenty times the greedy choice — never holds up the page. Each line it reads is a question,
+ * `<id> <piece> <board's 200 cells>`, and each it writes the answer, `<id> <placement>`: the index among the board's
+ * placements of that piece, which the page lists in the same order.
+ */
+export async i32 aiMoves(Sys sys) {
+  Device d = Device.cpu();
+  ValueNet net = ValueNet.create(d, ValueConfig.dual());
+  if (loadWeights(net.params, unbase64(dualWeights())).isErr()) { return 1; }
+  Input asked = sys.stdin();
+  Output answers = sys.stdout();
+  string heard = "";
+  while (true) {
+    auto got = await asked.chunk();
+    if (got.isErr()) { return 1; }
+    match (got.unwrap()) {
+      Data(bytes): { heard += string.fromBytes(bytes); }
+      End: { return 0; }
+      Failed(why): { return 1; }
+    }
+    i32 from = 0;
+    for (i32 x = 0; x < heard.len(); x++) {
+      if (heard.slice(x, x + 1) != "\n") { continue; }
+      string[] parts = splitOn(heard.slice(from, x), 32 as u8);
+      from = x + 1;
+      if (parts.len() != 3) { continue; }
+      i32 piece = parseInt(parts[1]);
+      i32 choice = aiChoice(d, net, Board.fromCompact(parts[2], 130), piece);
+      await answers.write("\{parts[0]} \{choice}\n".toBytes());
+    }
+    heard = heard.slice(from, heard.len());
+  }
+  return 0;
+}
 
 export async i32 main(Page page) {
   page.title("turbostack coach");
@@ -1465,6 +1520,17 @@ export async i32 main(Page page) {
   u8[] aiColours = u8[].filled(200, 0 as u8);
   Pieces aiPieces = Pieces.seeded(1);
   bool aiOver = false;
+  // The AI's worker, started with the first match, and the question it was last asked: its id, the piece and its
+  // placements, and the answer once it comes (-1 until then). Without a worker the page answers itself.
+  Output? aiAsk = null;
+  Input? aiHear = null;
+  Ticket<Result<Read, HostFault>>? aiReading = null;
+  string aiHeard = "";
+  i32 aiAsked = 0;
+  bool aiWaiting = false;
+  i32 aiPiece = 0;
+  Placement[] aiAps = Placement[]();
+  i32 aiAnswer = -1;
   i32 aiCount = 0;
   f64 matchMs = 0.0;
   f64 aiDue = 0.0;
@@ -1523,6 +1589,16 @@ export async i32 main(Page page) {
       aiColours = u8[].filled(200, 0 as u8);
       aiPieces = Pieces.seeded(seed);
       aiOver = false;
+      aiWaiting = false;
+      aiAnswer = -1;
+      if (aiLevel >= 0 && aiAsk is null) {
+        auto started = await page.sys.procs().spawnSelf(string[](), Authority.none(), Launch("", false, false, false, false));
+        if (started.isOk()) {
+          aiAsk = started.ok()!.input();
+          aiHear = started.ok()!.output();
+          aiReading = aiHear!.chunk();
+        }
+      }
       aiCount = 0;
       matchMs = 0.0;
       aiDue = aiLevel >= 0 ? pieceMs(aiLevel) : 0.0;
@@ -1696,24 +1772,57 @@ export async i32 main(Page page) {
     // so a frame spent judging does not bunch them up), and a lead of `LEAD_MS` held for `HOLD_MS` wins.
     if (aiLevel >= 0 && winner == 0 && !introOpen && !redAskOpen && !paused && page.visible()) {
       matchMs += frameMs;
-      if (!aiOver && matchMs >= aiDue) {
-        aiDue += pieceMs(aiLevel);
-        i32 aiPiece = aiPieces.next();
+      // The AI's next piece is asked about as soon as the last is placed, so its answer is ready when the piece is due.
+      if (!aiOver && !aiWaiting) {
+        aiPiece = aiPieces.next();
         aiBoard.linesMax = aiBoard.linesCleared + 130;
-        Placement[] aps = aiBoard.placements(aiPiece);
-        if (aps.len() == 0 || aiBoard.finished || aiBoard.maxHeight() > 15) {
+        aiAps = aiBoard.placements(aiPiece);
+        if (aiAps.len() == 0 || aiBoard.finished || aiBoard.maxHeight() > 15) {
           aiOver = true;
+          aiDrawn = false;
         } else {
-          Board[] acs = Board[].filled(aps.len(), aiBoard);
-          for (i32 ak = 0; ak < aps.len(); ak++) { acs[ak] = aiBoard.after(aps[ak]); }
-          f32[] av = finalScoresOf(d, net, acs, 0);
-          i32 ab = 0;
-          for (i32 ak = 1; ak < av.len(); ak++) { if (av[ak] > av[ab]) { ab = ak; } }
-          aiColours = coloured(aiColours, aps[ab], aiPiece);
-          aiBoard = acs[ab];
-          aiCount++;
-          if (aiBoard.finished) { aiOver = true; }
+          aiWaiting = true;
+          aiAnswer = -1;
+          aiAsked++;
+          if (aiAsk is not null) { await aiAsk!.write("\{aiAsked} \{aiPiece} \{aiBoard.compact()}\n".toBytes()); }
+          else { aiAnswer = aiChoice(d, net, aiBoard, aiPiece); }
         }
+      }
+      // Its answers, as they come: one to an earlier question, from a match since left, is passed over.
+      if (aiReading is not null && aiReading!.settled()) {
+        auto got = await aiReading!;
+        aiReading = null;
+        bool more = false;
+        if (got.isOk()) {
+          match (got.unwrap()) {
+            Data(bytes): { aiHeard += string.fromBytes(bytes); more = true; }
+            End: {}
+            Failed(why): {}
+          }
+        }
+        i32 from = 0;
+        for (i32 x = 0; x < aiHeard.len(); x++) {
+          if (aiHeard.slice(x, x + 1) != "\n") { continue; }
+          string[] parts = splitOn(aiHeard.slice(from, x), 32 as u8);
+          from = x + 1;
+          if (parts.len() == 2 && parseInt(parts[0]) == aiAsked && aiWaiting) { aiAnswer = parseInt(parts[1]); }
+        }
+        aiHeard = aiHeard.slice(from, aiHeard.len());
+        if (more) { aiReading = aiHear!.chunk(); }
+        else {
+          // The worker has gone: the page answers for itself from here.
+          aiAsk = null;
+          aiHear = null;
+          if (aiWaiting && aiAnswer < 0) { aiAnswer = aiChoice(d, net, aiBoard, aiPiece); }
+        }
+      }
+      if (!aiOver && aiWaiting && aiAnswer >= 0 && aiAnswer < aiAps.len() && matchMs >= aiDue) {
+        aiDue += pieceMs(aiLevel);
+        aiColours = coloured(aiColours, aiAps[aiAnswer], aiPiece);
+        aiBoard = aiBoard.after(aiAps[aiAnswer]);
+        aiCount++;
+        aiWaiting = false;
+        if (aiBoard.finished) { aiOver = true; }
         aiDrawn = false;
       }
       // Each score as it is first reached; then the lead: how long ago the leader first passed the trailer's score.

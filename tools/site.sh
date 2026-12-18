@@ -12,8 +12,9 @@ wac run --allow-read --allow-write --allow-run tools/build.wac web/play.wac dist
 cp dist/site-play/index.html "$out/index.html"
 # The coach carries its model's weights, so the one file works anywhere, and keeps your moves in the browser's own
 # storage, so it is granted files. It judges with dist5 (models/README.md), the strongest network of the dual shape.
+# A match's AI runs in a copy of the page started in a worker of its own (`aiMoves`), so it is built `--spawn aiMoves`.
 wac run --allow-read --allow-write tools/embed.wac models/dist5.weights web/dualweights.wac dualWeights
-wac run --allow-read --allow-write --allow-run tools/build.wac web/coach.wac dist/site-coach --title "turbostack coach" --grant read,write
+wac run --allow-read --allow-write --allow-run tools/build.wac web/coach.wac dist/site-coach --title "turbostack coach" --grant read,write --spawn aiMoves
 cp dist/site-coach/index.html "$out/coach.html"
 wac run --allow-write web/about.wac "$out/about.html"
 cp models/self-taught.weights models/self-taught-dual.weights models/turbostack.weights "$out/"
