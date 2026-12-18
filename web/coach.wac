@@ -29,10 +29,11 @@
 // a bell for the model's own move and a droop for a costly one, over a quiet loop. Sound and Music turn them off (M
 // for the music), and the choice is kept with the moves.
 //
-// **The timer is opt-in** (the Timer menu, or T): no falling, just a clock, as long as the piece would take to fall at
-// an NES Tetris level — from the top down to the stack, at that level's frames a row, 60.0988 frames a second. Level 18,
-// three frames a row, gives a second on an empty board and less as the stack grows; slower levels are on the menu. The
-// level stays put for the game, as a level-18 start does on the NES until 130 lines, the whole of this game. The time
+// **The timer is opt-in** (the Timer menu, or T): no falling, just a clock, as long as a piece's whole cycle takes at an
+// NES Tetris level, on average: the fall, at that level's frames a row and 60.0988 frames a second, through the rows the
+// model's own pieces fall on average, then the NES's pause before the next piece, and its longer pause after a line clear
+// as often as one comes. Averaged, it is the same for every piece, whatever the stack (`tools/cycle.wac` measures it).
+// Level 18 gives about a second; slower levels are on the menu. The level stays put for the game, as a level-18 start does on the NES until 130 lines, the whole of this game. The time
 // left drains as a ring beside the mouse pointer, and around the board's edge, which a phone's player sees around
 // their finger. Running out costs one of three lives and starts the clock again for the same piece; running out with
 // none left ends the game. Each move records its level, the time it had and the lives left.
@@ -93,14 +94,21 @@ static i32[] TIMER_LEVELS = [0, 5, 8, 12, 15, 18, 19];
 static i32[] NES_FRAMES = [48, 43, 38, 33, 28, 23, 18, 13, 8, 6, 5, 5, 5, 4, 4, 4, 3, 3, 3, 2];
 
 /**
- * A piece's time at an NES level: as long as it would take to fall from the top of the 20 rows to the top of the stack,
- * at the level's frames a row and the NES's 60.0988 frames a second.
+ * The average piece of the model's games, by `tools/cycle.wac` (dist5, one piece of lookahead, seeds 1 to 32: 11,076
+ * pieces): the rows it falls, the NES's entry delay after it in frames, and how often it clears lines, each clear
+ * pausing 18.5 frames more.
  */
-f64 pieceMs(i32 level, i32 height) {
+static f64 CYCLE_FALL = 12.97;
+static f64 CYCLE_DELAY = 12.82;
+static f64 CYCLE_CLEARS = 0.150;
+
+/**
+ * A piece's time at an NES level: its average cycle there — the fall, and one gravity step more to lock, at the level's
+ * frames a row, then the pauses before the next piece — at the NES's 60.0988 frames a second.
+ */
+f64 pieceMs(i32 level) {
   i32 frames = level < NES_FRAMES.len() ? NES_FRAMES[level] : 1;
-  i32 rows = 20 - height;
-  if (rows < 1) { rows = 1; }
-  return 1000.0 * ((rows * frames) as f64) / 60.0988;
+  return 1000.0 * ((CYCLE_FALL + 1.0) * (frames as f64) + CYCLE_DELAY + CYCLE_CLEARS * 18.5) / 60.0988;
 }
 
 /** A move's grade by the expected points it cost: the bounds are first guesses, to be set from measured play. */
@@ -1442,7 +1450,7 @@ export async i32 main(Page page) {
         // The aim starts the first piece at the bottom centre, and stays where it was left for each piece after.
         if (aimI < -50.0) { aim(START_I, START_J); }
         shownAt = page.now();
-        timerLimit = pieceMs(timerLevel, board.maxHeight());
+        timerLimit = pieceMs(timerLevel);
         timerLeft = timerLimit;
         lastSecond = -1;
       }
@@ -1470,7 +1478,7 @@ export async i32 main(Page page) {
       timerPick.attr("class", timerOn ? "on" : "");
       if (canSave) { await page.sys.writeFile("coach-timer.txt", ((timerOn ? "on" : "off") + " level=\{timerLevel}").toBytes()); }
       // Turned on or changed mid-piece, the piece gets its whole time at the level.
-      if (piece >= 0 && !over) { timerLimit = pieceMs(timerLevel, board.maxHeight()); }
+      if (piece >= 0 && !over) { timerLimit = pieceMs(timerLevel); }
       timerLeft = timerLimit;
       lastSecond = -1;
     }
