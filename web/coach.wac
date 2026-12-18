@@ -67,7 +67,7 @@
 // along, merged in by the server, so nothing either kept is lost. Signing out leaves the account as it was, for the key or
 // a link code to come back to; Delete my data deletes it, here and on the server.
 
-import { Page, Element, ElementEvent, Listen, Origin, Sound, Voice } from "web";
+import { Page, Element, ElementEvent, Listen, Origin, Site, Sound, Voice } from "web";
 import { Read, Result, Ticket, Vec } from "core";
 import { Authority, HostFault, Input, Launch, Output, Sys } from "std";
 import { Device, loadWeights } from "tensor";
@@ -353,6 +353,141 @@ f64[] centreOf(Placement p) {
     n += 1.0;
   }
   return [si / n, sj / n];
+}
+
+/**
+ * The aim's targets, spread (a dev option, `?dev`): `centres` (row then column for each) pushed apart where two are
+ * nearer than a cell, each pulled back a little toward its centre, and none nearer an edge of the board than half a
+ * cell — so the rotations of a piece about one point stop sharing it.
+ */
+f64[] spreadOut(f64[] centres) {
+  i32 n = centres.len() / 2;
+  f64[] p = f64[].filled(2 * n, 0.0);
+  p.copyFrom(centres, 0, 0, 2 * n);
+  f64[] f = f64[].filled(2 * n, 0.0);
+  for (i32 step = 0; step < 300; step++) {
+    for (i32 a = 0; a < n; a++) {
+      f64 fi = 0.2 * (centres[2 * a] - p[2 * a]);
+      f64 fj = 0.2 * (centres[2 * a + 1] - p[2 * a + 1]);
+      for (i32 b = 0; b < n; b++) {
+        if (b == a) { continue; }
+        f64 di = p[2 * a] - p[2 * b];
+        f64 dj = p[2 * a + 1] - p[2 * b + 1];
+        f64 dist = (di * di + dj * dj).sqrt();
+        if (dist >= 1.0) { continue; }
+        // Two in one place part along a direction of their own, the same each time.
+        if (dist < 0.000001) {
+          fi += a < b ? -1.0 : 1.0;
+          continue;
+        }
+        f64 push = 1.0 - dist;
+        fi += di / dist * push;
+        fj += dj / dist * push;
+      }
+      f[2 * a] = fi;
+      f[2 * a + 1] = fj;
+    }
+    for (i32 a = 0; a < n; a++) {
+      f64 i = p[2 * a] + 0.2 * f[2 * a];
+      f64 j = p[2 * a + 1] + 0.2 * f[2 * a + 1];
+      p[2 * a] = i < 0.5 ? 0.5 : (i > 19.5 ? 19.5 : i);
+      p[2 * a + 1] = j < 0.5 ? 0.5 : (j > 9.5 ? 9.5 : j);
+    }
+  }
+  return p;
+}
+
+/** For each pixel of the board drawn at `cell`, the placement whose target (in `targets`) is nearest: its region. */
+i32[] regionsOf(f64[] targets, i32 cell) {
+  i32 n = targets.len() / 2;
+  i32 w = 10 * cell;
+  i32 h = ROWS * cell;
+  i32[] out = i32[].filled(w * h, -1);
+  for (i32 y = 0; y < h; y++) {
+    f64 i = ((y as f64) + 0.5) / (cell as f64) + (TOP_ROW as f64);
+    for (i32 x = 0; x < w; x++) {
+      f64 j = ((x as f64) + 0.5) / (cell as f64);
+      f64 near = 1000000.0;
+      for (i32 k = 0; k < n; k++) {
+        f64 di = targets[2 * k] - i;
+        f64 dj = targets[2 * k + 1] - j;
+        f64 d = di * di + dj * dj;
+        if (d < near) {
+          near = d;
+          out[y * w + x] = k;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * `px`, the board drawn at `cell`, with each placement's region tinted a colour of its own (`region` from
+ * `regionsOf`), the one aimed at (`k`) more strongly, the edges between regions dark, and each target a dot. The
+ * cells of `ghost` are left as they are, so the move aimed at still shows.
+ */
+void tintRegions(u8[] px, i32[] region, f64[] targets, i32 cell, i32 k, i32[] ghost) {
+  i32 w = 10 * cell;
+  i32 h = ROWS * cell;
+  bool[] keep = bool[].filled(200, false);
+  for (i32 x in ghost) { keep[x] = true; }
+  for (i32 y = 0; y < h; y++) {
+    for (i32 x = 0; x < w; x++) {
+      i32 r = region[y * w + x];
+      if (r < 0) { continue; }
+      i32 o = (y * w + x) * 4;
+      if (keep[(y / cell + TOP_ROW) * 10 + x / cell]) { continue; }
+      bool edge = (x + 1 < w && region[y * w + x + 1] != r) || (y + 1 < h && region[(y + 1) * w + x] != r);
+      if (edge) {
+        px[o] = 20 as u8;
+        px[o + 1] = 22 as u8;
+        px[o + 2] = 28 as u8;
+        continue;
+      }
+      // Hues a golden angle apart, so neighbours in the list differ.
+      f64 hue = ((r as f64) * 137.508) % 360.0;
+      i32 rgb = hueRgb(hue);
+      i32 weight = r == k ? 55 : 30;
+      px[o] = ((px[o] as i32 * (100 - weight) + ((rgb >> 16) & 255) * weight) / 100) as~ u8;
+      px[o + 1] = ((px[o + 1] as i32 * (100 - weight) + ((rgb >> 8) & 255) * weight) / 100) as~ u8;
+      px[o + 2] = ((px[o + 2] as i32 * (100 - weight) + (rgb & 255) * weight) / 100) as~ u8;
+    }
+  }
+  for (i32 t = 0; t < targets.len() / 2; t++) {
+    f64 cy = (targets[2 * t] - (TOP_ROW as f64)) * (cell as f64);
+    f64 cx = targets[2 * t + 1] * (cell as f64);
+    for (i32 y = (cy as~ i32) - 4; y <= (cy as~ i32) + 4; y++) {
+      for (i32 x = (cx as~ i32) - 4; x <= (cx as~ i32) + 4; x++) {
+        if (x < 0 || y < 0 || x >= w || y >= h) { continue; }
+        f64 dx = (x as f64) + 0.5 - cx;
+        f64 dy = (y as f64) + 0.5 - cy;
+        f64 d = dx * dx + dy * dy;
+        if (d > 12.0) { continue; }
+        i32 o = (y * w + x) * 4;
+        u8 v = d > 5.0 ? 20 as u8 : 255 as u8;
+        px[o] = v;
+        px[o + 1] = v;
+        px[o + 2] = v;
+      }
+    }
+  }
+}
+
+/** A bright colour of hue `hue` degrees, as 0xRRGGBB. */
+i32 hueRgb(f64 hue) {
+  f64 hh = hue / 60.0;
+  f64 x = 1.0 - ((hh % 2.0) - 1.0).abs();
+  f64 r = 0.0;
+  f64 g = 0.0;
+  f64 b = 0.0;
+  if (hh < 1.0) { r = 1.0; g = x; }
+  else if (hh < 2.0) { r = x; g = 1.0; }
+  else if (hh < 3.0) { g = 1.0; b = x; }
+  else if (hh < 4.0) { g = x; b = 1.0; }
+  else if (hh < 5.0) { r = x; b = 1.0; }
+  else { r = 1.0; b = x; }
+  return (((r * 255.0) as~ i32) << 16) | (((g * 255.0) as~ i32) << 8) | ((b * 255.0) as~ i32);
 }
 
 /** The colours after `p`, a piece of kind `piece`: its cells filled, then full rows removed as the board removes them. */
@@ -756,6 +891,11 @@ static string STYLE = """
   nav.top a:hover { background: var(--accent); color: #fff; }
   nav.top button { height: 30px; font-size: .85rem; padding: 0 10px; white-space: nowrap; }
   .hidden { display: none; }
+  .dev { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin: -4px 0 10px; padding: 6px 12px; border-radius: 8px;
+         border: 1px dashed var(--muted); font-size: .85rem; color: var(--muted); }
+  .dev span { font-weight: 700; text-transform: uppercase; letter-spacing: .06em; font-size: .72rem; }
+  .dev label { display: inline-flex; align-items: center; gap: 4px; color: var(--text); cursor: pointer; }
+  .dev.hidden { display: none; }
   .narrow { display: none; }
   nav.top select.hidden, .bar button.hidden { display: none; }
   /* Paused: the board blurred past reading, and what would show a move hidden. */
@@ -1065,6 +1205,18 @@ export async i32 main(Page page) {
   musicButton.append("span").text("Music");
   Element musicState = musicButton.append("span");
   musicState.attr("class", "wide");
+  // Options for trying things out, shown only with `?dev` in the address.
+  Element devBox = main.append("div");
+  devBox.attr("class", "dev hidden");
+  devBox.append("span").text("Dev");
+  Element spreadLabel = devBox.append("label");
+  Element spreadBox = spreadLabel.append("input");
+  spreadBox.attr("type", "checkbox");
+  spreadLabel.appendText(" Spread aim points");
+  Element regionsLabel = devBox.append("label");
+  Element regionsBox = regionsLabel.append("input");
+  regionsBox.attr("type", "checkbox");
+  regionsLabel.appendText(" Show aim regions");
   main.append("h1").text("Play, and see what the model thinks");
   Element lede = main.append("p");
   lede.attr("class", "lede");
@@ -1407,6 +1559,10 @@ export async i32 main(Page page) {
   bool introPlayAsked = false;
   // The red-zone question: asked once, then never again (kept in the browser's storage where there is some).
   bool redOK = false;
+  // The dev options (`?dev`): the aim's targets spread apart, and each placement's region drawn.
+  bool spreadOn = false;
+  bool regionsOn = false;
+  bool devChanged = false;
   bool redAskOpen = false;
   i32 redAskK = -1;
   bool redEndAsked = false;
@@ -1610,6 +1766,9 @@ export async i32 main(Page page) {
   // The mouse off the board: no ring.
   app.on("pointermove", Listen.none(), (ElementEvent e) => { if (e.target.tag != "canvas") { mouseX = -1.0; } });
   hintButton.on("click", Listen.none(), (ElementEvent e) => { if (aiLevel < 0) { hint = !hint; dirty = true; } });
+  // A checkbox's input event carries its value, not whether it is checked, so each change flips what is kept.
+  spreadBox.on("change", Listen.none(), (ElementEvent e) => { spreadOn = !spreadOn; devChanged = true; });
+  regionsBox.on("change", Listen.none(), (ElementEvent e) => { regionsOn = !regionsOn; devChanged = true; });
   pauseButton.on("click", Listen.none(), (ElementEvent e) => { pauseAsked = true; });
   modePick.on("input", Listen.none(), (ElementEvent e) => {
     modeValue = e.value;
@@ -1709,6 +1868,19 @@ export async i32 main(Page page) {
 
   // A coach server, if one served this page: only its `/api/me` answers with "sharing". A page opened from a disk has
   // no origin, and a static site answers 404, so either way accounts are never offered.
+  // `?dev` in the address shows the dev options, as they were last left; without it they are off.
+  Result<Site, string> site = await Site.of(page.sys);
+  string address = site.isOk() ? site.ok()!.address : "";
+  i32 queryAt = address.indexOf("?");
+  string query = "&" + (queryAt >= 0 ? address.slice(queryAt + 1, address.len()) : "") + "&";
+  if (query.indexOf("&dev&") >= 0 || query.indexOf("&dev=") >= 0) {
+    devBox.attr("class", "dev");
+    string devPrefs = string.fromBytes((await page.sys.readFile("coach-dev.txt")).orElse(u8[]()));
+    spreadOn = devPrefs.indexOf("spread") >= 0;
+    regionsOn = devPrefs.indexOf("regions") >= 0;
+    spreadBox.prop("checked", spreadOn ? "true" : "false");
+    regionsBox.prop("checked", regionsOn ? "true" : "false");
+  }
   Result<Origin, string> origin = await Origin.of(page.sys);
   bool coachServer = false;
   if (origin.isOk()) {
@@ -1760,6 +1932,10 @@ export async i32 main(Page page) {
   f32[] q = f32[]();
   f32[] la = f32[]();
   f64[] centres = f64[]();
+  // Where the aim picks placements by: `centres`, or spread apart (a dev option); and the region of each, by pixel,
+  // worked out when first drawn.
+  f64[] targets = f64[]();
+  i32[] regionMap = i32[]();
   f64 shownAt = 0.0;
   Vec<Move> moves = Vec.create();
   f64 lost = 0.0;
@@ -1803,12 +1979,20 @@ export async i32 main(Page page) {
 
   fn<i32()> hovered = () => {
     if (ps.len() == 0 || placeI < -50.0) { return -1; }
-    i32[] order = nearestOrder(centres, placeI, placeJ);
+    i32[] order = nearestOrder(targets, placeI, placeJ);
     i32 span = order.len() < NEARBY ? order.len() : NEARBY;
     return order[cycle % span];
   };
 
   while (true) {
+    // A dev option changed: this piece's targets and regions again, and the options kept for next time.
+    if (devChanged) {
+      devChanged = false;
+      targets = spreadOn ? spreadOut(centres) : centres;
+      regionMap = i32[]();
+      dirty = true;
+      if (canSave) { await page.sys.writeFile("coach-dev.txt", ((spreadOn ? "spread " : "") + (regionsOn ? "regions" : "")).toBytes()); }
+    }
     // A mode chosen from the menu starts a new game in it.
     // A match chosen, or left, starts a new game; a timer is put on or off the game under way.
     if (modeAsked) {
@@ -1979,6 +2163,8 @@ export async i32 main(Page page) {
           centres[2 * k] = c[0];
           centres[2 * k + 1] = c[1];
         }
+        targets = spreadOn ? spreadOut(centres) : centres;
+        regionMap = i32[]();
         cycle = 0;
         // The aim starts the first piece at the bottom centre, and stays where it was left for each piece after.
         if (aimI < -50.0) { aim(START_I, START_J); }
@@ -2632,7 +2818,12 @@ export async i32 main(Page page) {
       i32[] ghost = k >= 0 ? cellsOf(ps[k]) : i32[]();
       i32[] outline = best >= 0 ? cellsOf(ps[best]) : i32[]();
       bool ending = k >= 0 && endsGame(cs[k]);
-      canvas.pixels(10 * CELL, ROWS * CELL, render(colours, CELL, piece < 0 ? 0 : piece, i32[](), ghost, outline, false, ending));
+      u8[] drawn = render(colours, CELL, piece < 0 ? 0 : piece, i32[](), ghost, outline, false, ending);
+      if (regionsOn && !over && ps.len() > 0) {
+        if (regionMap.len() == 0) { regionMap = regionsOf(targets, CELL); }
+        tintRegions(drawn, regionMap, targets, CELL, k, ghost);
+      }
+      canvas.pixels(10 * CELL, ROWS * CELL, drawn);
       // The aim and a line to the ghost's centre, in rows and columns from the board's top-left.
       if (k >= 0) {
         string ax = percentOf(aimJ, 10.0);
