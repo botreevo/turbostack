@@ -43,9 +43,9 @@
 // move records its level, the time it had, the part of that banked, and the lives left.
 //
 // **A match against the AI** (the Mode menu): both play the same pieces, each on their own board, with no timer, and
-// whoever leads by 20 seconds, with at least 8 lines cleared, and keeps that for ten seconds running, wins. A lead is measured in time, at the
-// leader's own pace: it is how long ago the leader's score first passed the trailer's, so it grows by a second a
-// second until the trailer scores. The AI chooses as the judge does, looking a piece ahead from its three best, in a
+// whoever leads by 20 seconds, and keeps that for ten seconds running, wins. A lead is measured in time, at the
+// leader's average pace over the match: the gap in points, over the points a second the leader has scored on average.
+// Each side's score counts a tetris more for this, so an early lead of a few lines is worth few seconds. The AI chooses as the judge does, looking a piece ahead from its three best, in a
 // worker of its own so the page never waits for it (`modelWorker`), and places a piece every timer cycle of its NES
 // level, so its difficulty is its level; hints are off. It is told 130 lines remain, whatever it has cleared: the model plays
 // differently near the end of its 130-line game, and a match has no end in lines. When both games are over without a
@@ -112,16 +112,17 @@ static i32 NEARBY = 5;
 static i32 LIVES = 3;
 static i32 MAX_LEVEL = 29;
 /**
- * A match: the lead that wins, in time, held this long. A lead is how far the trailer is behind the leader's own
- * pace: how long ago the leader first passed the trailer's score.
+ * A match: the lead that wins, in time, held this long. A lead is the gap in points at the leader's average pace:
+ * the gap over the leader's score, times the match's time so far.
  */
 static f64 LEAD_MS = 20000.0;
 static f64 HOLD_MS = 10000.0;
 /**
- * The lines a side must have cleared before its lead can win: the AI stacks well enough to sit at no score for a
- * while, and without this a single cleared early would be a lead it could not answer in time.
+ * Added to each side's score in measuring the lead: a tetris. The AI stacks for a while before it scores, and without
+ * this, a single cleared early would be a lead at a pace of one single, which it could not answer in time. With it, a
+ * lead of a few lines early on is worth only a few seconds, and later, as the scores grow, it matters less and less.
  */
-static i32 WIN_LINES = 8;
+static f64 LEAD_BONUS = 1200.0;
 
 /**
  * Frames a row by level: three straight lines, each level taking the highest of them, in place of the NES's table,
@@ -2121,7 +2122,7 @@ export async i32 main(Page page) {
         if (aiBoard.finished) { aiOver = true; }
         aiDrawn = false;
       }
-      // Each score as it is first reached; then the lead: how long ago the leader first passed the trailer's score.
+      // Each score as it is first reached, for the graph after the match; then the lead.
       if (board.score > (youScores.len() == 0 ? 0 : youScores.get(youScores.len() - 1))) {
         youScores.push(board.score);
         youTimes.push(matchMs);
@@ -2131,17 +2132,11 @@ export async i32 main(Page page) {
         aiTimes.push(matchMs);
       }
       i32 lead = board.score - aiBoard.score;
-      leadMs = 0.0;
-      if (lead != 0) {
-        Vec<i32> scores = lead > 0 ? youScores : aiScores;
-        Vec<f64> times = lead > 0 ? youTimes : aiTimes;
-        i32 behind = lead > 0 ? aiBoard.score : board.score;
-        i32 k = 0;
-        while (scores.get(k) <= behind) { k++; }
-        leadMs = lead > 0 ? matchMs - times.get(k) : times.get(k) - matchMs;
-      }
-      i32 holder = leadMs >= LEAD_MS && board.linesCleared >= WIN_LINES ? 1
-                 : (leadMs <= 0.0 - LEAD_MS && aiBoard.linesCleared >= WIN_LINES ? -1 : 0);
+      // The gap, at the leader's average pace (its score, a tetris more, over the time so far).
+      f64 youCounted = (board.score as f64) + LEAD_BONUS;
+      f64 aiCounted = (aiBoard.score as f64) + LEAD_BONUS;
+      leadMs = matchMs * (youCounted - aiCounted) / (youCounted > aiCounted ? youCounted : aiCounted);
+      i32 holder = leadMs >= LEAD_MS ? 1 : (leadMs <= 0.0 - LEAD_MS ? -1 : 0);
       if (holder != leader) {
         leader = holder;
         leadSince = matchMs;
@@ -2188,12 +2183,7 @@ export async i32 main(Page page) {
         f64 left = (HOLD_MS - (matchMs - leadSince)) / 1000.0;
         matchSay.text((leader == 1 ? "You lead by \{by} · hold it " : "AI leads by \{by} · it wins in ") + "\{(left * 10.0).ceil() / 10.0} s");
       } else if (lead == 0) {
-        matchSay.text("Level · lead by 20 s for 10 s, with 8 lines");
-      } else if (leadMs >= LEAD_MS || leadMs <= 0.0 - LEAD_MS) {
-        // A winning lead but too few lines for it to count yet.
-        i32 short = WIN_LINES - (lead > 0 ? board.linesCleared : aiBoard.linesCleared);
-        matchSay.text((lead > 0 ? "You lead by \{by} · clear " : "AI leads by \{by} · it needs ")
-                      + "\{short} more \{short == 1 ? "line" : "lines"}");
+        matchSay.text("Level · lead by 20 s for 10 s to win");
       } else {
         matchSay.text((lead > 0 ? "You lead by \{by}" : "AI leads by \{by}") + " · 20 s for 10 s wins");
       }
