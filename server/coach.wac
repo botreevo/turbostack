@@ -215,6 +215,19 @@ i64 wholeOf(JsonValue? v) {
 }
 
 /** A file's lines, without empty ones; none when it cannot be read. */
+/**
+ * `text` added to the end of the file at `path`: whether it is there. The write and the close are waited for, since a
+ * file holds what was written only once its close answers; left to finish on their own, two appends at once (a shared
+ * move and a saved one) could lose one of them.
+ */
+async bool appended(Sys sys, string path, string text) {
+  auto out = await sys.files().openAppend(path);
+  if (out.isErr()) { return false; }
+  bool wrote = (await out.ok()!.write(text.toBytes())).isOk();
+  bool closed = (await out.ok()!.close()).isOk();
+  return wrote && closed;
+}
+
 async string[] lines(Sys sys, string path) {
   Vec<string> out = Vec.create();
   auto had = await sys.files().readFile(path);
@@ -477,13 +490,10 @@ async Response move(Sys sys, Config c, Request r, i64 now) {
     return text(503, used + size > c.maxPlayer ? "This code has shared all the moves the server keeps for one player." : "The server is full.");
   }
   await sys.files().mkdir(dir, true);
-  auto out = await sys.files().openAppend(game);
-  if (out.isErr()) {
+  if (!(await appended(sys, game, line))) {
     c.kept.remove(key);
     return text(500, "The move could not be kept.");
   }
-  out.ok()!.write(line.toBytes());
-  out.ok()!.close();
   c.used.set(dir, used + size);
   c.total[0] = c.total[0] + size;
   c.today.set(id, sharedToday + 1);
@@ -745,11 +755,7 @@ async void archive(Sys sys, Config c, string dir, string[] rows, string how, i64
   string line = "{\"start\":\{start},\"seed\":\{seed},\"end\":\{now},\"how\":" + jsonString(how)
               + ",\"pieces\":\{rows.len() - 1},\"score\":\{score},\"lines\":\{cleared},\"tetrises\":\{tetrises}"
               + ",\"best\":\{best},\"lost\":\{lost as~ i64},\"costliest\":[" + costliest + "]}\n";
-  auto out = await sys.files().openAppend(dir + "/history.jsonl");
-  if (out.isOk()) {
-    out.ok()!.write(line.toBytes());
-    out.ok()!.close();
-  }
+  await appended(sys, dir + "/history.jsonl", line);
   await sys.files().remove(dir + "/game.jsonl", false);
 }
 
@@ -798,10 +804,7 @@ async Response gameMove(Sys sys, Config c, Request r, string id, i64 now) {
     return same ? empty(string[]()) : text(409, "This game went on elsewhere.");
   }
   if (number != count + (1 as i64)) { return text(409, "A move before this one is missing."); }
-  auto out = await sys.files().openAppend(path);
-  if (out.isErr()) { return text(500, "The move could not be kept."); }
-  out.ok()!.write((line + "\n").toBytes());
-  out.ok()!.close();
+  if (!(await appended(sys, path, line + "\n"))) { return text(500, "The move could not be kept."); }
   await resized(sys, c, dir);
   return empty(string[]());
 }
@@ -905,11 +908,7 @@ async void merge(Sys sys, Config c, string from, string to, i64 now) {
         string body = "";
         string[] moved = await lines(sys, fromDir + "/" + name);
         for (string row in moved) { body += row + "\n"; }
-        auto out = await sys.files().openAppend(toDir + "/" + name);
-        if (out.isOk()) {
-          out.ok()!.write(body.toBytes());
-          out.ok()!.close();
-        }
+        await appended(sys, toDir + "/" + name, body);
       } else {
         await sys.files().rename(fromDir + "/" + name, toDir + "/" + name);
       }
