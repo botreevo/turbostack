@@ -43,7 +43,7 @@
 // move records its level, the time it had, the part of that banked, and the lives left.
 //
 // **A match against the AI** (the Mode menu): both play the same pieces, each on their own board, with no timer, and
-// whoever leads by 20 seconds, and keeps that lead for ten seconds running, wins. A lead is measured in time, at the
+// whoever leads by 20 seconds, with at least 8 lines cleared, and keeps that for ten seconds running, wins. A lead is measured in time, at the
 // leader's own pace: it is how long ago the leader's score first passed the trailer's, so it grows by a second a
 // second until the trailer scores. The AI chooses as the judge does, looking a piece ahead from its three best, in a
 // worker of its own so the page never waits for it (`modelWorker`), and places a piece every timer cycle of its NES
@@ -117,6 +117,11 @@ static i32 MAX_LEVEL = 29;
  */
 static f64 LEAD_MS = 20000.0;
 static f64 HOLD_MS = 10000.0;
+/**
+ * The lines a side must have cleared before its lead can win: the AI stacks well enough to sit at no score for a
+ * while, and without this a single cleared early would be a lead it could not answer in time.
+ */
+static i32 WIN_LINES = 8;
 
 /**
  * Frames a row by level: three straight lines, each level taking the highest of them, in place of the NES's table,
@@ -2133,7 +2138,8 @@ export async i32 main(Page page) {
         while (scores.get(k) <= behind) { k++; }
         leadMs = lead > 0 ? matchMs - times.get(k) : times.get(k) - matchMs;
       }
-      i32 holder = leadMs >= LEAD_MS ? 1 : (leadMs <= 0.0 - LEAD_MS ? -1 : 0);
+      i32 holder = leadMs >= LEAD_MS && board.linesCleared >= WIN_LINES ? 1
+                 : (leadMs <= 0.0 - LEAD_MS && aiBoard.linesCleared >= WIN_LINES ? -1 : 0);
       if (holder != leader) {
         leader = holder;
         leadSince = matchMs;
@@ -2180,7 +2186,12 @@ export async i32 main(Page page) {
         f64 left = (HOLD_MS - (matchMs - leadSince)) / 1000.0;
         matchSay.text((leader == 1 ? "You lead by \{by}: hold it " : "The AI leads by \{by}: it wins in ") + "\{(left * 10.0).ceil() / 10.0} s");
       } else if (lead == 0) {
-        matchSay.text("Level. Lead by 20 s for ten seconds to win.");
+        matchSay.text("Level. Lead by 20 s for ten seconds, with 8 lines, to win.");
+      } else if (leadMs >= LEAD_MS || leadMs <= 0.0 - LEAD_MS) {
+        // A winning lead but too few lines for it to count yet.
+        i32 short = WIN_LINES - (lead > 0 ? board.linesCleared : aiBoard.linesCleared);
+        matchSay.text((lead > 0 ? "You lead by \{by}: clear " : "The AI leads by \{by}: it needs ")
+                      + "\{short} more \{short == 1 ? "line" : "lines"} to start the ten seconds");
       } else {
         matchSay.text((lead > 0 ? "You lead by \{by}" : "The AI leads by \{by}") + " · 20 s for ten seconds wins");
       }
