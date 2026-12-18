@@ -46,7 +46,7 @@
 // whoever leads by 20 seconds, and keeps that lead for ten seconds running, wins. A lead is measured in time, at the
 // leader's own pace: it is how long ago the leader's score first passed the trailer's, so it grows by a second a
 // second until the trailer scores. The AI chooses as the judge does, looking a piece ahead from its three best, in a
-// worker of its own so the page never waits for it (`aiMoves`), and places a piece every timer cycle of its NES
+// worker of its own so the page never waits for it (`modelWorker`), and places a piece every timer cycle of its NES
 // level, so its difficulty is its level; hints are off. It is told 130 lines remain, whatever it has cleared: the model plays
 // differently near the end of its 130-line game, and a match has no end in lines. When both games are over without a
 // winner, the higher score wins. A match is not saved to the account to resume, since the AI's game and the clock
@@ -398,18 +398,6 @@ i32[] topOf(f32[] v, i32 k) {
     top[t] = best;
   }
   return top;
-}
-
-/** The judge's look a piece ahead from `ks` of `choices`, by `deeper`, kept in `values`. */
-void lookFrom(Board[] choices, f32[] greedy, f32[] values, i32[] ks, fn<f32[](Board[])> deeper) {
-  Board[] sub = Board[].filled(ks.len(), choices[0]);
-  f32[] subQ = f32[].filled(ks.len(), 0.0);
-  for (i32 t = 0; t < ks.len(); t++) {
-    sub[t] = choices[ks[t]];
-    subQ[t] = greedy[ks[t]];
-  }
-  f32[] v = lookahead(sub, subQ, ks.len(), deeper);
-  for (i32 t = 0; t < ks.len(); t++) { values[ks[t]] = v[t]; }
 }
 
 /** Whether the judge has looked ahead from all three of the greedy best, as the hint waits for. */
@@ -786,13 +774,26 @@ i32 aiChoice(Device d, ValueNet net, Board b, i32 piece) {
   return best;
 }
 
+/** Where the judge has asked a worker to look a piece ahead and has no answer yet: below `NONE`, so not a value. */
+static f32 ASKED = -2.0e30;
+
+/** The judge's look a piece ahead from the board `c` a placement leaves: the mean, over the seven next pieces, of the best. */
+f32 lookValue(Device d, ValueNet net, Board c) {
+  return lookahead([c], [0.0 as~ f32], 1, (Board[] bs) => finalScoresOf(d, net, bs, 1))[0];
+}
+
 /**
- * **The match AI, in a worker of its own** (the page is built `--spawn aiMoves`), so its look ahead — about 140 ms a
- * move on one core, twenty times the greedy choice — never holds up the page. Each line it reads is a question,
- * `<id> <piece> <board's 200 cells>`, and each it writes the answer, `<id> <placement>`: the index among the board's
- * placements of that piece, which the page lists in the same order.
+ * **The model's look ahead, in workers of their own** (the page is built `--spawn modelWorker`): it costs about 47 ms a
+ * placement on one core, against 2 for a greedy value, so the page starts two copies of itself to do it, one for the
+ * judge and one for a match's AI, and never waits for either. Each line read is a question, each line written its
+ * answer, both led by the question's id:
+ *
+ * - `J <id> <finished> <lines cleared> <lines in the game> <score> <200 cells>`: the judge's look ahead from that board,
+ *   answered `<id> <value>`;
+ * - `A <id> <piece> <200 cells>`: the AI's move (`aiChoice`), answered `<id> <placement>`, its index among the board's
+ *   placements of the piece, which the page lists in the same order.
  */
-export async i32 aiMoves(Sys sys) {
+export async i32 modelWorker(Sys sys) {
   Device d = Device.cpu();
   ValueNet net = ValueNet.create(d, ValueConfig.dual());
   if (loadWeights(net.params, unbase64(dualWeights())).isErr()) { return 1; }
@@ -812,14 +813,92 @@ export async i32 aiMoves(Sys sys) {
       if (heard.slice(x, x + 1) != "\n") { continue; }
       string[] parts = splitOn(heard.slice(from, x), 32 as u8);
       from = x + 1;
-      if (parts.len() != 3) { continue; }
-      i32 piece = parseInt(parts[1]);
-      i32 choice = aiChoice(d, net, Board.fromCompact(parts[2], 130), piece);
-      await answers.write("\{parts[0]} \{choice}\n".toBytes());
+      if (parts.len() == 7 && parts[0] == "J") {
+        Board c = Board.fromCompact(parts[6], parseInt(parts[4]));
+        c.linesCleared = parseInt(parts[3]);
+        c.score = parseInt(parts[5]);
+        c.finished = parts[2] == "1";
+        await answers.write("\{parts[1]} \{lookValue(d, net, c) as f64}\n".toBytes());
+      } else if (parts.len() == 4 && parts[0] == "A") {
+        i32 choice = aiChoice(d, net, Board.fromCompact(parts[3], 130), parseInt(parts[2]));
+        await answers.write("\{parts[1]} \{choice}\n".toBytes());
+      }
     }
     heard = heard.slice(from, heard.len());
   }
   return 0;
+}
+
+/** A copy of the page in a worker of its own, running `modelWorker`: asked a line at a time, answering a line at a time. */
+struct Helper {
+  Output ask;
+  Input hear;
+  Ticket<Result<Read, HostFault>> reading;
+  string heard;
+  /** False once it has gone: its output ended or failed. */
+  bool alive;
+}
+
+/** A helper started, or null where this page cannot start one. */
+async Helper? startHelper(Sys sys) {
+  auto started = await sys.procs().spawnSelf(string[](), Authority.none(), Launch("", false, false, false, false));
+  if (started.isErr()) { return null; }
+  Input hear = started.ok()!.output();
+  return Helper(started.ok()!.input(), hear, hear.chunk(), "", true);
+}
+
+/** The whole lines `h` has answered since this was last called, split on spaces, without waiting for any. */
+async Vec<string[]> answersFrom(Helper h) {
+  Vec<string[]> lines = Vec.create();
+  if (!h.alive || !h.reading.settled()) { return lines; }
+  auto got = await h.reading;
+  bool more = false;
+  if (got.isOk()) {
+    match (got.unwrap()) {
+      Data(bytes): {
+        h.heard += string.fromBytes(bytes);
+        more = true;
+      }
+      End: {}
+      Failed(why): {}
+    }
+  }
+  if (more) { h.reading = h.hear.chunk(); } else { h.alive = false; }
+  i32 from = 0;
+  for (i32 x = 0; x < h.heard.len(); x++) {
+    if (h.heard.slice(x, x + 1) != "\n") { continue; }
+    lines.push(splitOn(h.heard.slice(from, x), 32 as u8));
+    from = x + 1;
+  }
+  h.heard = h.heard.slice(from, h.heard.len());
+  return lines;
+}
+
+/** The judge's questions to its worker not yet answered: each one's id, the board, and where its answer goes. */
+struct Looks {
+  Vec<i32> ids;
+  Vec<Board> boards;
+  Vec<f32[]> into;
+  Vec<i32> at;
+  i32 asked;
+}
+
+/**
+ * Asks for the judge's look ahead from `c`, to be kept in `into[at]`: of the worker if there is one, which answers in
+ * its own time (`ASKED` until then), or here and now if not.
+ */
+async void askLook(Helper? h, Looks looks, Board c, f32[] into, i32 at, Device d, ValueNet net) {
+  if (h is null || !h!.alive) {
+    into[at] = lookValue(d, net, c);
+    return;
+  }
+  into[at] = ASKED;
+  looks.asked++;
+  looks.ids.push(looks.asked);
+  looks.boards.push(c);
+  looks.into.push(into);
+  looks.at.push(at);
+  await h!.ask.write("J \{looks.asked} \{c.finished ? "1" : "0"} \{c.linesCleared} \{c.linesMax} \{c.score} \{c.compact()}\n".toBytes());
 }
 
 export async i32 main(Page page) {
@@ -1420,7 +1499,9 @@ export async i32 main(Page page) {
     detail1.text("The model's weights did not load, so there is nothing to judge with.");
     return 1;
   }
-  fn<f32[](Board[])> deeper = (Board[] bs) => finalScoresOf(d, net, bs, 1);
+  // The judge's worker, for its look ahead, and its questions not yet answered.
+  Helper? judgeHelper = await startHelper(page.sys);
+  Looks looks = Looks(Vec.create(), Vec.create(), Vec.create(), Vec.create(), 0);
 
   Sound landSound = page.sound(landing(), RATE);
   Sound tickSound = page.sound(tick(), RATE);
@@ -1522,10 +1603,7 @@ export async i32 main(Page page) {
   bool aiOver = false;
   // The AI's worker, started with the first match, and the question it was last asked: its id, the piece and its
   // placements, and the answer once it comes (-1 until then). Without a worker the page answers itself.
-  Output? aiAsk = null;
-  Input? aiHear = null;
-  Ticket<Result<Read, HostFault>>? aiReading = null;
-  string aiHeard = "";
+  Helper? aiHelper = null;
   i32 aiAsked = 0;
   bool aiWaiting = false;
   i32 aiPiece = 0;
@@ -1591,14 +1669,7 @@ export async i32 main(Page page) {
       aiOver = false;
       aiWaiting = false;
       aiAnswer = -1;
-      if (aiLevel >= 0 && aiAsk is null) {
-        auto started = await page.sys.procs().spawnSelf(string[](), Authority.none(), Launch("", false, false, false, false));
-        if (started.isOk()) {
-          aiAsk = started.ok()!.input();
-          aiHear = started.ok()!.output();
-          aiReading = aiHear!.chunk();
-        }
-      }
+      if (aiLevel >= 0 && aiHelper is null) { aiHelper = await startHelper(page.sys); }
       aiCount = 0;
       matchMs = 0.0;
       aiDue = aiLevel >= 0 ? pieceMs(aiLevel) : 0.0;
@@ -1722,13 +1793,43 @@ export async i32 main(Page page) {
       dirty = true;
     }
 
-    // The hint's look ahead, one placement a frame as the judging is, once the last move's verdict is in.
-    if (hint && !over && ps.len() > 0 && pending < 0) {
-      i32 hintNext = -1;
-      for (i32 x in topOf(q, 3)) { if (hintNext < 0 && !(la[x] > NONE)) { hintNext = x; } }
-      if (hintNext >= 0) {
-        lookFrom(cs, q, la, [hintNext], deeper);
+    // The judge's worker's answers, each kept where it was asked for; if the worker has gone, what it had not answered
+    // is worked out here.
+    if (judgeHelper is not null) {
+      Vec<string[]> judged = await answersFrom(judgeHelper!);
+      for (string[] parts in judged) {
+        if (parts.len() != 2) { continue; }
+        i32 id = parseInt(parts[0]);
+        for (i32 x = 0; x < looks.ids.len(); x++) {
+          if (looks.ids.get(x) != id) { continue; }
+          f32[] into = looks.into.get(x);
+          into[looks.at.get(x)] = parseNumber(parts[1]) as~ f32;
+          looks.ids.swapRemove(x);
+          looks.boards.swapRemove(x);
+          looks.into.swapRemove(x);
+          looks.at.swapRemove(x);
+          dirty = true;
+          break;
+        }
+      }
+      if (!judgeHelper!.alive) {
+        for (i32 x = 0; x < looks.ids.len(); x++) {
+          f32[] into = looks.into.get(x);
+          into[looks.at.get(x)] = lookValue(d, net, looks.boards.get(x));
+        }
+        looks = Looks(Vec.create(), Vec.create(), Vec.create(), Vec.create(), looks.asked);
+        judgeHelper = null;
         dirty = true;
+      }
+    }
+
+    // The hint's look ahead from the three best, asked for once the last move's verdict is in.
+    if (hint && !over && ps.len() > 0 && pending < 0) {
+      for (i32 x in topOf(q, 3)) {
+        if (la[x] == NONE) {
+          await askLook(judgeHelper, looks, cs[x], la, x, d, net);
+          dirty = true;
+        }
       }
     }
 
@@ -1784,37 +1885,18 @@ export async i32 main(Page page) {
           aiWaiting = true;
           aiAnswer = -1;
           aiAsked++;
-          if (aiAsk is not null) { await aiAsk!.write("\{aiAsked} \{aiPiece} \{aiBoard.compact()}\n".toBytes()); }
+          if (aiHelper is not null && aiHelper!.alive) { await aiHelper!.ask.write("A \{aiAsked} \{aiPiece} \{aiBoard.compact()}\n".toBytes()); }
           else { aiAnswer = aiChoice(d, net, aiBoard, aiPiece); }
         }
       }
       // Its answers, as they come: one to an earlier question, from a match since left, is passed over.
-      if (aiReading is not null && aiReading!.settled()) {
-        auto got = await aiReading!;
-        aiReading = null;
-        bool more = false;
-        if (got.isOk()) {
-          match (got.unwrap()) {
-            Data(bytes): { aiHeard += string.fromBytes(bytes); more = true; }
-            End: {}
-            Failed(why): {}
-          }
-        }
-        i32 from = 0;
-        for (i32 x = 0; x < aiHeard.len(); x++) {
-          if (aiHeard.slice(x, x + 1) != "\n") { continue; }
-          string[] parts = splitOn(aiHeard.slice(from, x), 32 as u8);
-          from = x + 1;
+      if (aiHelper is not null) {
+        Vec<string[]> moved = await answersFrom(aiHelper!);
+        for (string[] parts in moved) {
           if (parts.len() == 2 && parseInt(parts[0]) == aiAsked && aiWaiting) { aiAnswer = parseInt(parts[1]); }
         }
-        aiHeard = aiHeard.slice(from, aiHeard.len());
-        if (more) { aiReading = aiHear!.chunk(); }
-        else {
-          // The worker has gone: the page answers for itself from here.
-          aiAsk = null;
-          aiHear = null;
-          if (aiWaiting && aiAnswer < 0) { aiAnswer = aiChoice(d, net, aiBoard, aiPiece); }
-        }
+        // The worker has gone: the page answers for itself from here.
+        if (!aiHelper!.alive && aiWaiting && aiAnswer < 0) { aiAnswer = aiChoice(d, net, aiBoard, aiPiece); }
       }
       if (!aiOver && aiWaiting && aiAnswer >= 0 && aiAnswer < aiAps.len() && matchMs >= aiDue) {
         aiDue += pieceMs(aiLevel);
@@ -2304,15 +2386,18 @@ export async i32 main(Page page) {
       }
     }
 
-    // **Judged one placement a frame**: each look ahead runs the model over every placement of every next piece, and
-    // the page answers nothing while it runs, so between them the ghost follows the pointer and a drop is taken.
-    // A drop made meanwhile waits its turn: moves are judged in order, and `pending` is the oldest not yet judged.
+    // **Judged in the judge's worker**: each look ahead runs the model over every placement of every next piece, so
+    // the page asks for them all at once — from the three best and from yours — and goes on answering the pointer and
+    // taking drops while they come. Moves are judged in order, and `pending` is the oldest not yet judged.
     i32 lookNext = -1;
     if (pending >= 0) {
       Move j = moves.get(pending);
-      for (i32 x in topOf(j.q, 3)) { if (lookNext < 0 && !(j.la[x] > NONE)) { lookNext = x; } }
-      if (lookNext < 0 && !(j.la[j.choice] > NONE)) { lookNext = j.choice; }
-      if (lookNext >= 0) { lookFrom(j.cs, j.q, j.la, [lookNext], deeper); }
+      i32[] wanted = topOf(j.q, 3);
+      for (i32 w = 0; w <= wanted.len(); w++) {
+        i32 x = w < wanted.len() ? wanted[w] : j.choice;
+        if (j.la[x] == NONE) { await askLook(judgeHelper, looks, j.cs[x], j.la, x, d, net); }
+        if (!(j.la[x] > NONE)) { lookNext = x; }
+      }
     }
     if (pending >= 0 && lookNext < 0) {
       Move m = moves.get(pending);
