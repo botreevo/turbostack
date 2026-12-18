@@ -11,7 +11,9 @@ dist5 model (from turbostack-gen) looking one piece ahead — where it ranks, th
 move it would have made — and keeps your moves in the browser for exporting. Served by its own server
 (`server/coach.wac`), a player can make an anonymous account: no email or password, just a random key in the browser,
 with a nickname if they like, link codes to carry the account and the game in progress to another device, a history of
-finished games, and their moves shared to help train the coach. Off by default, and they can download or delete it all. `deploy/README.md` says how it is hosted.
+finished games, and their moves shared to help train the coach. It also runs rooms: a match among up to eight
+players by invitation link, everyone on the same pieces, refereed by the server, with a page for watching one on a
+television (`web/watch.wac`). Off by default, and they can download or delete it all. `deploy/README.md` says how it is hosted.
 
 ## The game
 
