@@ -45,7 +45,8 @@
 // and moves made before there was an account are never sent. Its game is saved on the server move by move and picked up
 // where it was left, on any device, and the games it finishes (or leaves) are listed under Your games. A player can
 // give themselves a nickname. **Another device joins** with a link code from a device already signed in (eight
-// letters, good once for ten minutes) or with the account key. Signing out leaves the account as it was, for the key or
+// letters, good once for ten minutes) or with the account key; a device already signed in to another account brings it
+// along, merged in by the server, so nothing either kept is lost. Signing out leaves the account as it was, for the key or
 // a link code to come back to; Delete my data deletes it, here and on the server.
 
 import { Page, Element, ElementEvent, Listen, Origin, Sound, Voice } from "web";
@@ -1696,6 +1697,8 @@ export async i32 main(Page page) {
         i32 status = took.isOk() ? took.ok()!.status : 0;
         if (status == 200) {
           string said = took.ok()!.text();
+          // A device signed in to another account had it merged into this one by the server.
+          bool merged = sharing && jsonField(said, "code") != code;
           sharing = true;
           code = jsonField(said, "code");
           nickname = jsonField(said, "nickname");
@@ -1718,6 +1721,7 @@ export async i32 main(Page page) {
             resumeRows.clear();
           }
           shareCount.text("This device is now signed in" + (nickname.len() > 0 ? " as \{nickname}" : "") + ". "
+                          + (merged ? "The account it had is merged in: its games are in Your games, and its key now leads here too. " : "")
                           + (fresh ? "Your saved game is picked up here." : "Your next game is saved to your account."));
         } else {
           codeLine.text(failed(status));

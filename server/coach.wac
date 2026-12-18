@@ -24,7 +24,9 @@
 //
 // **Another device joins an account** with the key itself, or with a **link code** that a signed-in device asks for
 // (`/api/link-code`): eight letters and digits, good for one use within ten minutes, kept only in memory. Trying codes
-// is limited per address and in all, so guessing one in its ten minutes is hopeless (40 bits).
+// is limited per address and in all, so guessing one in its ten minutes is hopeless (40 bits). **A browser already
+// signed in to another account merges it into the one it joins** (`merge`): its games, history and saved game move
+// across, and its key leads to the joined account from then on (`DATA_DIR/merged/<h>` names the account it went to).
 //
 // **On disk** each account is `DATA_DIR/players/<h>/`, where `h` is a hash of the key, not the key: what is on the disk
 // or in a backup does not let anyone read a player's data back through the server. In it, each game's shared moves are
@@ -113,6 +115,8 @@ struct Config {
   Map<string, i64> linkExpiry;
   /** Whether every connection comes through a proxy that sets `X-Forwarded-For` (`TRUST_PROXY=1`). */
   bool trustProxy;
+  /** Accounts merged into another: the hash of each one's key, and the hash it was merged into (`DATA_DIR/merged/`). */
+  Map<string, string> merged;
 }
 
 /** A request, as far as this server reads one. */
@@ -250,12 +254,20 @@ string shownCode(string id) {
 /** A code's name on disk: a hash of it, so the disk does not hold the code itself. */
 string hashed(string id) { return hex(sha256(("turbostack coach " + id).toBytes())).slice(0, 32); }
 
-/** Where a code's games are kept. */
-string playerDir(Config c, string id) { return c.dataDir + "/players/" + hashed(id); }
+/** The account a key's hash stands for now: its own, or the one it was merged into, followed as far as it goes. */
+string accountOf(Config c, string h) {
+  string at = h;
+  // Merges never make a loop (an account is merged only into another that is not merged), but a bound costs nothing.
+  for (i32 i = 0; i < 64 && c.merged.has(at); i++) { at = c.merged.getOr(at, at); }
+  return at;
+}
+
+/** Where a code's games are kept: under its account, which is another's if it was merged into that one. */
+string playerDir(Config c, string id) { return c.dataDir + "/players/" + accountOf(c, hashed(id)); }
 
 /** Whether a code's data has been deleted, after which nothing more is kept under it. */
 async bool deleted(Sys sys, Config c, string id) {
-  auto st = await sys.files().stat(c.dataDir + "/deleted/" + hashed(id));
+  auto st = await sys.files().stat(c.dataDir + "/deleted/" + accountOf(c, hashed(id)));
   return st.isOk() && st.ok()!.exists;
 }
 
@@ -534,7 +546,7 @@ async Response deleteMyData(Sys sys, Config c, Request r) {
   }
   i64 size = await sizeOf(sys, dir);
   // Remembered first, so a move arriving from another browser while the files go is refused rather than kept.
-  await sys.files().writeFile(c.dataDir + "/deleted/" + hashed(id), u8[]());
+  await sys.files().writeFile(c.dataDir + "/deleted/" + accountOf(c, hashed(id)), u8[]());
   await sys.files().remove(dir, true);
   c.used.remove(dir);
   c.total[0] = c.total[0] - size;
@@ -679,7 +691,7 @@ async Response setNickname(Sys sys, Config c, Request r, string id) {
     }
   }
   await resized(sys, c, dir);
-  sys.stderr().write("nickname: \{hashed(id)} is now \"\{name!}\"\n".toBytes());
+  sys.stderr().write("nickname: \{accountOf(c, hashed(id))} is now \"\{name!}\"\n".toBytes());
   return jsonResponse(200, "{\"nickname\":" + jsonString(name!) + "}", string[]());
 }
 
@@ -831,6 +843,87 @@ async void sweepSaved(Sys sys, Config c, string dir, i64 now) {
   else { await sys.files().writeFile(dir + "/history.jsonl", kept.toBytes()); }
 }
 
+/** The game's start, from a history line or a saved game's header: what history is ordered by. */
+i64 startOf(string row) {
+  auto h = parse(row.toBytes());
+  return h.isOk() ? wholeOf(h.ok()!.member("start")) : 0 as i64;
+}
+
+/**
+ * **Account `from` merged into `to`**, both hashes of keys, when a browser signed in to `from` joins `to`: nothing
+ * either kept is lost. Each game's shared moves move across; the histories become one, by start; `to`'s saved game
+ * stays, and `from`'s goes to the history as unfinished, unless `to` has none, when `from`'s becomes the one to resume;
+ * `to`'s nickname stays, or `from`'s is taken if `to` has none. `from` is then remembered as merged, so its key, on
+ * any browser still holding it, reaches `to` from now on, and deleting either deletes both.
+ */
+async void merge(Sys sys, Config c, string from, string to, i64 now) {
+  if (from == to) { return; }
+  string fromDir = c.dataDir + "/players/" + from;
+  string toDir = c.dataDir + "/players/" + to;
+  // Remembered first, so what arrives under `from` meanwhile already goes to `to`.
+  c.merged.set(from, to);
+  await sys.files().mkdir(c.dataDir + "/merged", true);
+  await sys.files().writeFile(c.dataDir + "/merged/" + from, to.toBytes());
+  auto names = await sys.files().readDir(fromDir);
+  if (names.isOk()) {
+    await sys.files().mkdir(toDir, true);
+    string[] game = await lines(sys, fromDir + "/game.jsonl");
+    if (game.len() > 0) {
+      if ((await lines(sys, toDir + "/game.jsonl")).len() > 0) { await archive(sys, c, fromDir, game, "unfinished", now); }
+      else { await sys.files().rename(fromDir + "/game.jsonl", toDir + "/game.jsonl"); }
+    }
+    // Both histories, in order of start: insertion sort, since arrays have none of their own.
+    Vec<string> history = Vec.create();
+    string[] toHistory = await lines(sys, toDir + "/history.jsonl");
+    string[] fromHistory = await lines(sys, fromDir + "/history.jsonl");
+    for (string row in toHistory) { history.push(row); }
+    for (string row in fromHistory) { history.push(row); }
+    string[] rows = history.toArray();
+    for (i32 i = 1; i < rows.len(); i++) {
+      string x = rows[i];
+      i32 j = i - 1;
+      while (j >= 0 && startOf(rows[j]) > startOf(x)) {
+        rows[j + 1] = rows[j];
+        j--;
+      }
+      rows[j + 1] = x;
+    }
+    if (rows.len() > 0) {
+      string body = "";
+      for (string row in rows) { body += row + "\n"; }
+      await sys.files().writeFile(toDir + "/history.jsonl", body.toBytes());
+    }
+    auto profile = await sys.files().stat(toDir + "/profile.json");
+    if (!(profile.isOk() && profile.ok()!.exists)) {
+      await sys.files().rename(fromDir + "/profile.json", toDir + "/profile.json");
+    }
+    // Each game's shared moves: `<start>-<seed>.jsonl`, added to the same game's file if `to` has one.
+    for (string name in names.ok()!) {
+      if (name.indexOf("-") <= 0) { continue; }
+      auto there = await sys.files().stat(toDir + "/" + name);
+      if (there.isOk() && there.ok()!.exists) {
+        string body = "";
+        string[] moved = await lines(sys, fromDir + "/" + name);
+        for (string row in moved) { body += row + "\n"; }
+        auto out = await sys.files().openAppend(toDir + "/" + name);
+        if (out.isOk()) {
+          out.ok()!.write(body.toBytes());
+          out.ok()!.close();
+        }
+      } else {
+        await sys.files().rename(fromDir + "/" + name, toDir + "/" + name);
+      }
+    }
+    await sys.files().remove(fromDir, true);
+  }
+  // Sizes and the moves kept are read again.
+  c.used.clear();
+  c.loaded.clear();
+  c.kept.clear();
+  c.total[0] = await totalSize(sys, c);
+  sys.stderr().write("merged: \{from} into \{to}\n".toBytes());
+}
+
 // ── Routes ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Whether a POST came from this site's own page: its `x-coach` header, and its `Origin` when the server knows its own. */
@@ -898,6 +991,9 @@ async Response handle(Sys sys, Config c, Request r) {
     }
     if (id.len() == 0) { return text(400, "An account key is 32 letters and digits; a link code is 8."); }
     if (await deleted(sys, c, id)) { return text(410, "This account was deleted."); }
+    // A browser already signed in to another account brings it along: the two become one.
+    string had = cookieId(r);
+    if (had.len() > 0 && !(await deleted(sys, c, had))) { await merge(sys, c, accountOf(c, hashed(had)), accountOf(c, hashed(id)), now); }
     return jsonResponse(200, await meJson(sys, c, id), [setId(id, ID_SECONDS)]);
   }
   if (r.path == "/api/link-code" || r.path == "/api/nickname" || r.path == "/api/game/move" || r.path == "/api/game/end") {
@@ -1006,7 +1102,7 @@ async string whoseLog(Sys sys, Config c, Request r, Response res) {
   }
   if (id.len() == 0) { return ""; }
   string nickname = await nicknameOf(sys, c, id);
-  return " \{hashed(id)}" + (nickname.len() > 0 ? " \"\{nickname}\"" : "");
+  return " \{accountOf(c, hashed(id))}" + (nickname.len() > 0 ? " \"\{nickname}\"" : "");
 }
 
 async void connection(Sys sys, Config c, Socket sock) {
@@ -1062,12 +1158,19 @@ export async i32 main(Sys sys) {
                     i64[].filled(1, 0 as i64), Map.create(hashString, stringEq), Map.create(hashString, stringEq),
                     Map.create(hashString, stringEq), Map.create(hashString, stringEq), Map.create(hashString, stringEq),
                     Map.create(hashString, stringEq), i64[].filled(1, 0 as i64), i64[].filled(1, 0 as i64), i32[].filled(1, 0),
-                    Map.create(hashString, stringEq), Map.create(hashString, stringEq), trustProxy);
+                    Map.create(hashString, stringEq), Map.create(hashString, stringEq), trustProxy, Map.create(hashString, stringEq));
   auto made = await sys.files().mkdir(c.dataDir + "/players", true);
   if (made.isOk()) { made = await sys.files().mkdir(c.dataDir + "/deleted", true); }
   if (made.isErr()) {
     sys.stderr().write("coach.wac: cannot make \{c.dataDir}/players\n".toBytes());
     return 1;
+  }
+  auto mergedNames = await sys.files().readDir(c.dataDir + "/merged");
+  if (mergedNames.isOk()) {
+    for (string name in mergedNames.ok()!) {
+      auto into = await sys.files().readFile(c.dataDir + "/merged/" + name);
+      if (into.isOk()) { c.merged.set(name, trim(string.fromBytes(into.ok()!))); }
+    }
   }
   c.total[0] = await totalSize(sys, c);
   string bind = await env(sys, "BIND", "127.0.0.1");
