@@ -1,0 +1,104 @@
+// How long the coach's timer gives a piece at each NES level: measured from the model's own games, as an average, not
+// emulated move by move.
+//
+//     wac run --allow-read tools/cycle.wac <dual weights> <from> <to>
+//
+// Plays the games of seeds `from` to `to` (130 lines each) as the coach's judge plays, the dual network with one piece
+// of lookahead from its three best, and averages over every piece:
+//
+// - **the fall**: the rows the piece's lowest cell drops from where the NES spawns it (row 1 of the 20 rows, row 0 for
+//   the flat I) to where it lands; the NES takes one gravity step more to lock it there;
+// - **the entry delay** the NES then waits before the next piece: 10 frames for a piece locked in the bottom two rows,
+//   2 more for each four rows higher, up to 18;
+// - **the line-clear pause**: how often a piece clears lines, each time about 18.5 frames more (17 to 20, by the
+//   NES's frame counter).
+//
+// It prints those averages, then each level's cycle — the fall at that level's frames a row, plus the delay and the
+// pause, which are the same at every level — in frames and seconds, for `web/coach.wac`'s timer.
+
+import { Sys } from "std";
+import { Device, loadWeights } from "tensor";
+import { Board, Placement } from "../src/board.wac";
+import { Pieces } from "../src/game.wac";
+import { lookahead } from "../src/lookahead.wac";
+import { finalScoresOf } from "../src/selfplay.wac";
+import { ValueConfig, ValueNet } from "../src/value.wac";
+import { parseInt } from "../src/text.wac";
+
+static i32[] NES_FRAMES = [48, 43, 38, 33, 28, 23, 18, 13, 8, 6, 5, 5, 5, 4, 4, 4, 3, 3, 3, 2];
+static f64 CLEAR_FRAMES = 18.5;
+static f64 NES_FPS = 60.0988;
+
+/** The row of a placement's lowest cell, 0 the top of the 20. */
+i32 lowestRow(Placement p) {
+  i32 low = -1;
+  for (i32 k = 0; k < 16; k++) {
+    if ((p.grid & (1 << (15 - k))) == 0) { continue; }
+    if (p.row + k / 4 > low) { low = p.row + k / 4; }
+  }
+  return low;
+}
+
+/** The NES's entry delay after a piece locks with its lowest cell in `row`. */
+i32 entryDelay(i32 row) {
+  i32 above = 19 - row;
+  if (above < 2) { return 10; }
+  i32 d = 12 + 2 * ((above - 2) / 4);
+  return d > 18 ? 18 : d;
+}
+
+export async i32 main(Sys sys) {
+  string[] args = sys.args();
+  if (args.len() != 3) {
+    sys.log("usage: cycle.wac <dual weights> <from> <to>");
+    return 2;
+  }
+  Device d = Device.cpu();
+  ValueNet net = ValueNet.create(d, ValueConfig.dual());
+  if (loadWeights(net.params, (await sys.readFile(args[0])).orElse(u8[]())).isErr()) {
+    sys.log("cycle: cannot load \{args[0]}");
+    return 1;
+  }
+  fn<f32[](Board[])> deeper = (Board[] bs) => finalScoresOf(d, net, bs, 1);
+  i64 pieces = 0 as i64;
+  i64 fall = 0 as i64;
+  i64 delay = 0 as i64;
+  i64 clears = 0 as i64;
+  for (i32 seed = parseInt(args[1]); seed <= parseInt(args[2]); seed++) {
+    Board board = Board.empty(130);
+    Pieces rng = Pieces.seeded(seed);
+    i32 n = 0;
+    i64 gameFall = 0 as i64;
+    while (!board.finished && board.maxHeight() <= 15) {
+      i32 piece = rng.next();
+      Placement[] ps = board.placements(piece);
+      if (ps.len() == 0) { break; }
+      Board[] cs = Board[].filled(ps.len(), board);
+      for (i32 k = 0; k < ps.len(); k++) { cs[k] = board.after(ps[k]); }
+      f32[] v = lookahead(cs, finalScoresOf(d, net, cs, 0), 3, deeper);
+      i32 best = 0;
+      for (i32 k = 1; k < v.len(); k++) { if (v[k] > v[best]) { best = k; } }
+      i32 low = lowestRow(ps[best]);
+      i32 dropped = low - (piece == 0 ? 0 : 1);
+      gameFall += dropped as i64;
+      delay += entryDelay(low) as i64;
+      if (cs[best].linesCleared > board.linesCleared) { clears++; }
+      board = cs[best];
+      n++;
+    }
+    pieces += n as i64;
+    fall += gameFall;
+    f64 meanGameFall = (gameFall as~ f64) / (n as f64);
+    sys.log("\{seed} score \{board.score} pieces \{n} lines \{board.linesCleared} fall \{meanGameFall}");
+  }
+  f64 np = pieces as~ f64;
+  f64 meanFall = (fall as~ f64) / np;
+  f64 meanDelay = (delay as~ f64) / np;
+  f64 clearShare = (clears as~ f64) / np;
+  sys.log("pieces \{pieces}: fall \{meanFall} rows, entry delay \{meanDelay} frames, clears \{clearShare} a piece");
+  for (i32 level = 0; level < NES_FRAMES.len(); level++) {
+    f64 frames = (meanFall + 1.0) * (NES_FRAMES[level] as f64) + meanDelay + clearShare * CLEAR_FRAMES;
+    sys.log("level \{level}: \{frames} frames, \{frames / NES_FPS} s");
+  }
+  return 0;
+}
