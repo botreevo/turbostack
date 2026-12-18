@@ -1034,7 +1034,6 @@ string normalRoom(string s) {
   return out.len() == 6 ? out : "";
 }
 
-/** A new room, empty: its code. */
 /** A match's seed: random, and nobody's to know, unless the server was started with one to test by. */
 async i32 newSeed(Sys sys, Config c) {
   if (c.roomSeed >= 0 as i64) { return c.roomSeed as~ i32; }
@@ -1042,6 +1041,7 @@ async i32 newSeed(Sys sys, Config c) {
   return ((s[0] as i32) << 24) | ((s[1] as i32) << 16) | ((s[2] as i32) << 8) | (s[3] as i32);
 }
 
+/** A new room, empty: its code. */
 async string newRoom(Sys sys, Config c, i64 now) {
   string code = "";
   while (code.len() == 0 || c.rooms.has(code)) {
