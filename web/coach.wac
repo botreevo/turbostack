@@ -807,7 +807,9 @@ static string STYLE = """
   .match .leadbar .mid { position: absolute; top: 2px; bottom: 2px; left: 50%; width: 1px; background: rgba(127, 127, 127, .6); }
   .match .leadbar .ball { position: absolute; top: 0; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%;
                           box-shadow: 0 1px 3px rgb(0 0 0 / .3); }
-  .match .say { font-size: .85rem; color: var(--muted); min-height: 1.3em; text-align: center; margin-top: 2px; }
+  /* One line, always: it changes every frame, and a line that wrapped only some of the time moved the board. */
+  .match .say { font-size: .85rem; color: var(--muted); height: 1.3em; line-height: 1.3em; text-align: center; margin-top: 2px;
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   @media (max-width: 520px) { .wide { display: none; } .narrow { display: inline; } nav.top { gap: 6px; } nav.top button { padding: 0 8px; } nav.top select { padding: 0 2px 0 6px; } nav.top a { padding: 0 12px; } }
   .saverow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .saverow .help { flex: 1 1 100%; margin: 0; }
@@ -2179,21 +2181,21 @@ export async i32 main(Page page) {
       leadFill.attr("style", fillAt + "; width: \{(10.0 * half).floor() / 10.0}%; background: " + pull);
       leadBall.attr("style", "left: \{(10.0 * (share >= 0.0 ? 50.0 - half : 50.0 + half)).floor() / 10.0}%; background: " + pull);
       string by = "\{((leadMs < 0.0 ? 0.0 - leadMs : leadMs) / 100.0).floor() / 10.0} s";
-      if (winner == 1) { matchSay.text(over && aiOver ? "You won: ahead at the end." : "You won: 20 s ahead for ten seconds."); }
-      else if (winner == -1) { matchSay.text(over && aiOver ? "The AI won: ahead at the end." : "The AI won: 20 s ahead for ten seconds."); }
+      if (winner == 1) { matchSay.text(over && aiOver ? "You won: ahead at the end." : "You won: 20 s ahead for 10 s."); }
+      else if (winner == -1) { matchSay.text(over && aiOver ? "The AI won: ahead at the end." : "The AI won: 20 s ahead for 10 s."); }
       else if (winner == 2) { matchSay.text("Level at the end: a draw."); }
       else if (leader != 0) {
         f64 left = (HOLD_MS - (matchMs - leadSince)) / 1000.0;
-        matchSay.text((leader == 1 ? "You lead by \{by}: hold it " : "The AI leads by \{by}: it wins in ") + "\{(left * 10.0).ceil() / 10.0} s");
+        matchSay.text((leader == 1 ? "You lead by \{by} · hold it " : "AI leads by \{by} · it wins in ") + "\{(left * 10.0).ceil() / 10.0} s");
       } else if (lead == 0) {
-        matchSay.text("Level. Lead by 20 s for ten seconds, with 8 lines, to win.");
+        matchSay.text("Level · lead by 20 s for 10 s, with 8 lines");
       } else if (leadMs >= LEAD_MS || leadMs <= 0.0 - LEAD_MS) {
         // A winning lead but too few lines for it to count yet.
         i32 short = WIN_LINES - (lead > 0 ? board.linesCleared : aiBoard.linesCleared);
-        matchSay.text((lead > 0 ? "You lead by \{by}: clear " : "The AI leads by \{by}: it needs ")
-                      + "\{short} more \{short == 1 ? "line" : "lines"} to start the ten seconds");
+        matchSay.text((lead > 0 ? "You lead by \{by} · clear " : "AI leads by \{by} · it needs ")
+                      + "\{short} more \{short == 1 ? "line" : "lines"}");
       } else {
-        matchSay.text((lead > 0 ? "You lead by \{by}" : "The AI leads by \{by}") + " · 20 s for ten seconds wins");
+        matchSay.text((lead > 0 ? "You lead by \{by}" : "AI leads by \{by}") + " · 20 s for 10 s wins");
       }
     }
 
