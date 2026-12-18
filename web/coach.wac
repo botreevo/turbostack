@@ -33,8 +33,8 @@
 // NES Tetris level, on average: the fall, at that level's frames a row and 60.0988 frames a second, through the rows the
 // model's own pieces fall on average, then the NES's pause before the next piece, and its longer pause after a line clear
 // as often as one comes. Averaged, it is the same for every piece, whatever the stack (`tools/cycle.wac` measures it).
-// The levels' frames a row are a smooth curve through the NES's table rather than the table, so each level is its
-// own speed (`framesPerRow`). Level 18 gives about nine tenths of a second; slower levels are on the menu. The level stays put for the game, as a level-18 start does on the NES until 130 lines, the whole of this game. The time
+// The levels' frames a row are three straight lines through the NES's table rather than the table, so each level is
+// its own speed (`framesPerRow`). Level 18 gives about 0.88 seconds; slower levels are on the menu. The level stays put for the game, as a level-18 start does on the NES until 130 lines, the whole of this game. The time
 // left drains as a ring beside the mouse pointer, or, played with a finger, around the board's edge, which a phone's
 // player sees around their finger. **Time left over rolls over** to the next piece, as an NES player thinks about the next piece while
 // this one falls, but no more than one cycle is banked: a piece has at most two. The bank drains first, as a fainter
@@ -106,7 +106,7 @@ static f64 START_J = 5.0;
 static i32 NEARBY = 5;
 /** The timer's lives, and the NES levels the timer and a match offer. */
 static i32 LIVES = 3;
-static i32[] LEVELS = [0, 5, 8, 12, 15, 18, 19, 22, 25, 29];
+static i32[] LEVELS = [0, 5, 8, 12, 15, 18, 19, 23, 28];
 /**
  * A match: the lead that wins, in time, held this long. A lead is how far the trailer is behind the leader's own
  * pace: how long ago the leader first passed the trailer's score.
@@ -115,39 +115,18 @@ static f64 LEAD_MS = 20000.0;
 static f64 HOLD_MS = 10000.0;
 
 /**
- * Frames a row by level, a smooth curve in place of the NES's table, which rounds each level to whole frames and so
- * gives runs of levels one speed (10 to 12 at 5, 19 to 28 at 2). The curve is the monotone cubic (Fritsch–Carlson)
- * through the table where it is exact, levels 0 to 8, and through the half-frame between each pair of levels where
- * the table steps down (5.5 between 9 and 10, ... 1.5 between 28 and 29): rounded, it is the NES's table at every
- * level, and each level is a little faster than the one before.
+ * Frames a row by level: three straight lines, each level taking the highest of them, in place of the NES's table,
+ * whose whole frames give runs of levels one speed (10 to 12 at 5, 19 to 28 at 2). The first is the table's own,
+ * 5 frames a level down to 8 at level 8; the second, a frame every three levels, is the table at 11, 14 and 17, the
+ * middle of its steps; the third takes over at level 19 and is the table's 2 frames halfway through 19 to 28, so
+ * those levels keep their feel. Every level is a little faster than the one before.
  */
-static f64[] CURVE_LEVELS = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5, 12.5, 15.5, 18.5, 28.5, 29.5];
-static f64[] CURVE_FRAMES = [48.0, 43.0, 38.0, 33.0, 28.0, 23.0, 18.0, 13.0, 8.0, 5.5, 4.5, 3.5, 2.5, 1.5, 0.5];
-
-/** The curve's frames a row at `level`, 0 to 29. */
 f64 framesPerRow(f64 level) {
-  const f64[] x = CURVE_LEVELS;
-  const f64[] y = CURVE_FRAMES;
-  i32 n = x.len();
-  i32 i = 0;
-  while (i < n - 2 && level >= x[i + 1]) { i++; }
-  // Each knot's slope: the weighted harmonic mean of the secants either side, the end ones their own secant.
-  fn<f64(i32)> secant = (i32 k) => (y[k + 1] - y[k]) / (x[k + 1] - x[k]);
-  fn<f64(i32)> slope = (i32 k) => {
-    if (k == 0) { return secant(0); }
-    if (k == n - 1) { return secant(n - 2); }
-    f64 h0 = x[k] - x[k - 1];
-    f64 h1 = x[k + 1] - x[k];
-    f64 w1 = 2.0 * h1 + h0;
-    f64 w2 = h1 + 2.0 * h0;
-    return (w1 + w2) / (w1 / secant(k - 1) + w2 / secant(k));
-  };
-  f64 h = x[i + 1] - x[i];
-  f64 t = (level - x[i]) / h;
-  f64 t2 = t * t;
-  f64 t3 = t2 * t;
-  return (2.0 * t3 - 3.0 * t2 + 1.0) * y[i] + (t3 - 2.0 * t2 + t) * h * slope(i)
-         + (3.0 * t2 - 2.0 * t3) * y[i + 1] + (t3 - t2) * h * slope(i + 1);
+  f64 steep = 48.0 - 5.0 * level;
+  f64 middle = (26.0 - level) / 3.0;
+  f64 top = (101.0 - 2.0 * level) / 27.0;
+  f64 most = steep > middle ? steep : middle;
+  return most > top ? most : top;
 }
 
 /**
