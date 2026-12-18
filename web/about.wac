@@ -187,7 +187,8 @@ Node page() {
         <p>An account is optional and anonymous: no name, email or password, only a random key the server keeps in a
           cookie and shows you as your account key. You can give yourself a nickname, and that is the only thing about you
           it holds. Whoever runs the server sees it beside your account, in its files and its log, so it can tell
-          accounts apart; it is never shown to other players. With an account, each move you play from then on is sent to this site's server, to help train the
+          accounts apart. Other players see it only if you play in a room with them, where it is offered as your name
+          there. With an account, each move you play from then on is sent to this site's server, to help train the
           coach (moves from before are never sent); your game is saved as you play, so you can pick it up on another
           device; and a summary of each game you finish or leave makes up <em>Your games</em>. Everything is kept under
           the account key, which makes it pseudonymous, not anonymous: anyone holding the key can read it. A kept move
@@ -211,6 +212,23 @@ Node page() {
         <p>Signing out leaves the account as it is; only the key or a link code from another device signed in to it
           brings you back. Delete my data deletes the account and everything the server kept for it, as well as this
           browser's copy.</p>
+      </section>
+
+      <section>
+        <h2>Rooms</h2>
+        <p>A room is a match among up to eight players, by invitation: whoever makes it sends the others its link or
+          its six-character code. Everyone plays the same pieces, each on a board of their own, and the server deals
+          them and referees. First place goes to whoever leads the next player by 20 seconds, at their own pace, for
+          ten seconds; then second place is raced for the same way, and so on. A board that tops out keeps its score
+          for the others to beat. There is no pause: a player who drops out can come back to their seat at any time,
+          and the match goes on without them meanwhile.</p>
+        <p>In a room the others see the name you give there, your board and your score as you play, and so does anyone
+          with the room's link, who can watch without playing. You can play without an account, and then the server
+          keeps nothing of the match for you. With one, the match joins <em>Your games</em>: the server keeps one
+          record of it, with each player's name, place, score and moves, which the players who had accounts can see
+          for as long as games are kept. Deleting your account takes your name and your moves out of that record;
+          the others still see that someone played, with a place and a score. Matches against the AI are listed in
+          <em>Your games</em> too.</p>
       </section>
 
       <section>
