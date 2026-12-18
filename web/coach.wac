@@ -78,7 +78,7 @@ import { dualLook, finalScoresOf } from "../src/selfplay.wac";
 import { ValueConfig, ValueNet } from "../src/value.wac";
 import { parseInt, parseNumber, splitOn } from "../src/text.wac";
 import { dualWeights } from "./dualweights.wac";
-import { RATE, landing, tick, clearing, bell, droop, fall, music } from "./sounds.wac";
+import { RATE, landing, tick, clearing, bell, droop, fall, win, music } from "./sounds.wac";
 
 /** Pixels per cell on the board, and on the small board that shows a move judged. */
 static i32 CELL = 24;
@@ -91,12 +91,14 @@ static i32[] COLOURS = [
 ];
 
 /**
- * The board is drawn from row 1: no placement reaches row 0. The worst case is an I standing on a column 15 high,
- * which fills rows 1 to 4 — every other piece stops at row 2 or below — so four of the five red rows are all a
- * game-ending move ever needs to show.
+ * The board is drawn from row 4: one of the five red rows, enough to say where the red zone starts. Placements reach
+ * row 1 (an I standing on a column 15 high), and are chosen as before: the part of one in the rows not drawn is
+ * simply not seen, and a finger can aim up into them.
  */
-static i32 TOP_ROW = 1;
-static i32 ROWS = 19;
+static i32 TOP_ROW = 4;
+static i32 ROWS = 16;
+/** The highest row any placement reaches, for a finger's aim. */
+static i32 AIM_TOP = 1;
 /** The red of the line under the red zone, and of a ghost that would end the game. */
 static i32 ENDING = 0xe5534b;
 
@@ -106,9 +108,9 @@ static f64 START_J = 5.0;
 
 /** How many of the nearest placements Shift, the wheel and the Cycle button step through. */
 static i32 NEARBY = 5;
-/** The timer's lives, and the NES levels the timer and a match offer. */
+/** The timer's lives, and the highest of the levels the timer and a match offer (every one from 0). */
 static i32 LIVES = 3;
-static i32[] LEVELS = [0, 5, 8, 12, 15, 18, 19, 23, 28];
+static i32 MAX_LEVEL = 29;
 /**
  * A match: the lead that wins, in time, held this long. A lead is how far the trailer is behind the leader's own
  * pace: how long ago the leader first passed the trailer's score.
@@ -264,6 +266,74 @@ i32[] cellsOf(Placement p) {
 
 /** The centre of a placement's cells, in cells: row then column, the middle of a cell at + 0.5. */
 /** `v` out of `whole`, as a percentage for an attribute, to a hundredth of a percent. */
+/** `v` to a tenth, for an SVG coordinate in pixels. */
+string px(f64 v) { return "\{(10.0 * v).round() / 10.0}"; }
+
+/** A child of `svg` drawn in its own pixels, from `attrs`: name, value, name, value. */
+Element svgPart(Element svg, string tag, string[] attrs) {
+  Element e = svg.append(tag);
+  for (i32 x = 0; x + 1 < attrs.len(); x += 2) { e.attr(attrs[x], attrs[x + 1]); }
+  return e;
+}
+
+/**
+ * A match's scores over its time, into `svg`: each side's score as a step, rising when it was reached, to `endMs`,
+ * on one axis from 0 to the higher final score; each line named at its end, and the axis's ends labelled.
+ */
+void drawScores(Element svg, Vec<i32> youScores, Vec<f64> youTimes, Vec<i32> aiScores, Vec<f64> aiTimes, f64 endMs) {
+  while (svg.kids.len() > 0) { svg.kidAt(0).remove(); }
+  f64 w = 250.0;
+  f64 h = 116.0;
+  f64 left = 4.0;
+  f64 right = w - 28.0;
+  f64 top = 16.0;
+  f64 bottom = h - 18.0;
+  svg.attr("width", px(w));
+  svg.attr("height", px(h));
+  svg.attr("role", "img");
+  i32 youLast = youScores.len() == 0 ? 0 : youScores.get(youScores.len() - 1);
+  i32 aiLast = aiScores.len() == 0 ? 0 : aiScores.get(aiScores.len() - 1);
+  i32 most = youLast > aiLast ? youLast : aiLast;
+  if (most < 1) { most = 1; }
+  f64 span = endMs > 1.0 ? endMs : 1.0;
+  svg.attr("aria-label", "Scores over the match: you \{thousands(youLast)}, the AI \{thousands(aiLast)}, over \{whole(span / 1000.0)} seconds");
+  string ink = "#b9bcc4";
+  // The axis: a faint top line at the higher score, the baseline, and their labels.
+  svgPart(svg, "line", ["x1", px(left), "y1", px(top), "x2", px(right), "y2", px(top), "stroke", "rgba(232, 236, 241, .15)", "stroke-dasharray", "3 3"]);
+  svgPart(svg, "line", ["x1", px(left), "y1", px(bottom), "x2", px(right), "y2", px(bottom), "stroke", "rgba(232, 236, 241, .3)"]);
+  svgPart(svg, "text", ["x", px(left), "y", px(top - 4.0), "fill", ink, "font-size", "11"]).text(thousands(most));
+  svgPart(svg, "text", ["x", px(left), "y", px(bottom + 13.0), "fill", ink, "font-size", "11"]).text("0 s");
+  svgPart(svg, "text", ["x", px(right), "y", px(bottom + 13.0), "fill", ink, "font-size", "11", "text-anchor", "end"]).text("\{whole(span / 1000.0)} s");
+  f64[] ends = [0.0, 0.0];
+  for (i32 side = 0; side < 2; side++) {
+    Vec<i32> scores = side == 0 ? youScores : aiScores;
+    Vec<f64> times = side == 0 ? youTimes : aiTimes;
+    f64 lastY = bottom;
+    string points = "\{px(left)},\{px(bottom)}";
+    for (i32 k = 0; k < scores.len(); k++) {
+      f64 x = left + (right - left) * times.get(k) / span;
+      f64 y = bottom - (bottom - top) * (scores.get(k) as f64) / (most as f64);
+      points += " \{px(x)},\{px(lastY)} \{px(x)},\{px(y)}";
+      lastY = y;
+    }
+    points += " \{px(right)},\{px(lastY)}";
+    svgPart(svg, "polyline", ["points", points, "fill", "none", "stroke", side == 0 ? "#5aa2f0" : "#e0802f", "stroke-width", "2",
+                              "stroke-linejoin", "round"]);
+    ends[side] = lastY;
+  }
+  // The names at the lines' ends, kept apart when the ends are close.
+  f64 youY = ends[0];
+  f64 aiY = ends[1];
+  if (youY - aiY < 12.0 && aiY - youY < 12.0) {
+    f64 mid = (youY + aiY) / 2.0;
+    bool youAbove = youY <= aiY;
+    youY = youAbove ? mid - 6.0 : mid + 6.0;
+    aiY = youAbove ? mid + 6.0 : mid - 6.0;
+  }
+  svgPart(svg, "text", ["x", px(right + 4.0), "y", px(youY + 4.0), "fill", "#e8ecf1", "font-size", "11", "font-weight", "600"]).text("You");
+  svgPart(svg, "text", ["x", px(right + 4.0), "y", px(aiY + 4.0), "fill", "#e8ecf1", "font-size", "11", "font-weight", "600"]).text("AI");
+}
+
 string percentOf(f64 v, f64 whole) { return "\{(10000.0 * v / whole).round() / 100.0}%"; }
 
 f64[] centreOf(Placement p) {
@@ -615,7 +685,7 @@ static string STYLE = """
   .layout { display: grid; grid-template-columns: 1fr; gap: 12px; justify-items: center; }
   .boardcol { display: flex; flex-direction: column; align-items: center; gap: 6px; }
   canvas { display: block; image-rendering: pixelated; border-radius: 6px; }
-  canvas.board { height: max(320px, min(calc(100svh - 190px), 600px)); width: auto; aspect-ratio: 10 / 19; touch-action: none; cursor: crosshair; }
+  canvas.board { height: max(270px, min(calc(100svh - 190px), 505px)); width: auto; aspect-ratio: 10 / 16; touch-action: none; cursor: crosshair; }
   /* The timer: a ring that drains beside the pointer, the board's edge draining around it, and the lives left. */
   .boardwrap { position: relative; }
   .boardwrap canvas.board { position: relative; z-index: 1; }
@@ -660,7 +730,7 @@ static string STYLE = """
   dt { color: var(--muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; }
   dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; font-size: 1.05rem; white-space: nowrap; }
   .verdict { display: flex; gap: 12px; align-items: flex-start; }
-  .verdict canvas { width: 96px; height: 182px; flex: none; }
+  .verdict canvas { width: 96px; height: 154px; flex: none; }
   .grade { font-size: 1.25rem; font-weight: 700; margin: 0 0 2px; }
   .grade.great { color: var(--great); } .grade.good { color: var(--good); } .grade.meh { color: var(--meh); }
   .grade.bad { color: var(--bad); } .grade.awful { color: var(--awful); } .grade.wait { color: var(--muted); }
@@ -690,16 +760,43 @@ static string STYLE = """
                background: rgba(20, 22, 28, .82); color: #e8ecf1; font-weight: 600; padding: 8px 16px; border-radius: 999px;
                white-space: nowrap; }
   .pausenote.hidden { display: none; }
+  .pausenote .coarse { display: none; }
+  @media (pointer: coarse) { .pausenote .fine { display: none; } .pausenote .coarse { display: inline; } }
+  /* Over the board, big: the count in to a match (3, 2, 1), and a winning lead's ten seconds, green yours, red the AI's. */
+  .bigcount { position: absolute; z-index: 3; inset: 0; display: grid; place-items: center; pointer-events: none;
+              font-weight: 800; font-size: 9rem; line-height: 1; font-variant-numeric: tabular-nums; color: #e8ecf1;
+              text-shadow: 0 4px 24px rgb(0 0 0 / .5); }
+  .bigcount.win { color: #3fb27f; opacity: .35; }
+  .bigcount.lose { color: #ef5a52; opacity: .35; }
+  .bigcount.hidden { display: none; }
+  /* The game over: the board blurred as when paused, the result on it, and new games to start. */
+  .boardwrap.ended canvas.board { filter: blur(14px); }
+  .boardwrap.ended .aimlayer, .boardwrap.ended .timering, .boardwrap.ended .timebank, .boardwrap.ended .draghint { display: none; }
+  .endcard { position: absolute; z-index: 4; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(280px, calc(100% - 16px));
+             background: rgba(20, 22, 28, .88); color: #e8ecf1; border-radius: 16px; padding: 14px; text-align: center;
+             box-shadow: 0 12px 40px rgb(0 0 0 / .4); }
+  .endcard.hidden { display: none; }
+  .endcard h3 { margin: 0 0 2px; font-size: 1.35rem; }
+  .endcard h3.great { color: #4cc38a; } .endcard h3.awful { color: #ef6b63; }
+  .endcard p { margin: 0 0 10px; font-size: .9rem; color: #b9bcc4; font-variant-numeric: tabular-nums; }
+  .endcard svg { display: block; margin: 0 auto 10px; overflow: visible; }
+  .endcard svg.hidden { display: none; }
+  .endcard button { width: 100%; }
+  .endcard .levels { display: flex; gap: 8px; margin-top: 8px; }
+  .endcard .levels button { min-height: 34px; font-size: .82rem; font-weight: 500; padding: 0 8px; background: transparent;
+                            color: #e8ecf1; border-color: rgba(232, 236, 241, .3); }
+  .endcard .levels.hidden, .endcard .levels button.hidden { display: none; }
   /* A match: the scores either side of the lead, which fills from the middle towards whoever leads. */
   .match { width: 100%; max-width: 360px; font-variant-numeric: tabular-nums; }
   .match.hidden { display: none; }
-  .boardcol.vs canvas.board { height: max(300px, min(calc(100svh - 240px), 560px)); }
+  /* On a phone, where the board's height is the screen's, a match's board gives up the scores' height above it. */
+  @media (max-width: 759px) { .boardcol.vs canvas.board { height: max(270px, min(calc(100svh - 245px), 505px)); } }
   .match .scores { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: .9rem; }
   .match .leadbar { flex: 1; height: 8px; border-radius: 4px; background: rgba(127, 127, 127, .2); position: relative; overflow: hidden; }
   .match .leadbar .fill { position: absolute; top: 0; bottom: 0; }
   .match .leadbar .mid { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: rgba(127, 127, 127, .6); }
   .match .say { font-size: .85rem; color: var(--muted); min-height: 1.3em; text-align: center; margin-top: 2px; }
-  @media (max-width: 520px) { .wide { display: none; } .narrow { display: inline; } nav.top { gap: 6px; } nav.top button, nav.top select { padding: 0 8px; } }
+  @media (max-width: 520px) { .wide { display: none; } .narrow { display: inline; } nav.top { gap: 6px; } nav.top button { padding: 0 8px; } nav.top select { padding: 0 2px 0 6px; } nav.top a { padding: 0 12px; } }
   .saverow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .saverow .help { flex: 1 1 100%; margin: 0; }
   .saverow .danger { color: var(--awful); }
@@ -752,7 +849,7 @@ static string STYLE = """
   }
   @media (min-width: 760px) {
     .layout { grid-template-columns: auto minmax(20rem, 26rem); justify-content: center; align-items: start; gap: 20px; }
-    canvas.board { height: max(400px, min(calc(100svh - 300px), 720px)); }
+    canvas.board { height: max(337px, min(calc(100svh - 300px), 606px)); }
     h1 { font-size: 1.5rem; }
   }
 """;
@@ -922,22 +1019,27 @@ export async i32 main(Page page) {
   Element aboutWide = aboutLabel.append("span");
   aboutWide.attr("class", "wide");
   aboutWide.text(" this project");
-  aboutLabel.appendText(" →");
+  Element aboutArrow = aboutLabel.append("span");
+  aboutArrow.attr("class", "wide");
+  aboutArrow.text(" →");
+  // How the game is played: untimed, timed at an NES level, or a match against the AI at one; and the level, for
+  // either of the last two.
   Element modePick = top.append("select");
   modePick.attr("aria-label", "Mode");
-  // One menu for how the game is played: untimed, timed at an NES level, or a match against the AI at one.
-  Element offOption = modePick.append("option");
-  offOption.attr("value", "off");
-  offOption.text("No timer");
-  for (i32 level in LEVELS) {
+  string[] modeValues = ["practice", "timer", "vs"];
+  string[] modeNames = ["Practice", "Timer", "vs AI"];
+  for (i32 x = 0; x < modeValues.len(); x++) {
     Element option = modePick.append("option");
-    option.attr("value", "t\{level}");
-    option.text("Timer L\{level}");
+    option.attr("value", modeValues[x]);
+    option.text(modeNames[x]);
   }
-  for (i32 level in LEVELS) {
-    Element option = modePick.append("option");
-    option.attr("value", "vs\{level}");
-    option.text("vs AI L\{level}");
+  Element levelPick = top.append("select");
+  levelPick.attr("aria-label", "Level");
+  for (i32 level = 0; level <= MAX_LEVEL; level++) {
+    Element option = levelPick.append("option");
+    option.attr("value", "\{level}");
+    // Short, so both menus fit a phone's top bar; the menu itself is labelled Level.
+    option.text("L\{level}");
   }
   // "on" or "off" after each, dropped on a phone, where the button's look says which.
   Element soundButton = top.append("button");
@@ -992,7 +1094,30 @@ export async i32 main(Page page) {
   Element[] livesShown = [livesBox.append("span"), livesBox.append("span"), livesBox.append("span")];
   Element pauseNote = boardWrap.append("div");
   pauseNote.attr("class", "pausenote hidden");
-  pauseNote.text("Paused · P to resume");
+  Element pauseWhat = pauseNote.append("span");
+  pauseWhat.text("Paused");
+  Element pauseFine = pauseNote.append("span");
+  pauseFine.attr("class", "fine");
+  pauseFine.text(" · P to resume");
+  Element pauseCoarse = pauseNote.append("span");
+  pauseCoarse.attr("class", "coarse");
+  pauseCoarse.text(" · tap to resume");
+  Element bigCount = boardWrap.append("div");
+  bigCount.attr("class", "bigcount hidden");
+  Element endCard = boardWrap.append("div");
+  endCard.attr("class", "endcard hidden");
+  Element endTitle = endCard.append("h3");
+  Element endLine = endCard.append("p");
+  // A match's two scores over its time, drawn in pixels: wac-web writes only lower-case attributes, so no `viewBox`.
+  Element endGraph = endCard.append("svg");
+  endGraph.attr("class", "hidden");
+  Element endNew = endCard.append("button");
+  endNew.attr("class", "primary");
+  endNew.text("New game");
+  Element endLevels = endCard.append("div");
+  endLevels.attr("class", "levels");
+  Element endLower = endLevels.append("button");
+  Element endHigher = endLevels.append("button");
   Element pieceLine = boardCol.append("div");
   pieceLine.attr("class", "piece");
   // A match: the two scores and the lead between them, over the board, where a phone's player can see them.
@@ -1217,6 +1342,14 @@ export async i32 main(Page page) {
   bool modeAsked = false;
   string modeValue = "practice";
   i32 aiLevel = -1;
+  bool levelAsked = false;
+  i32 levelValue = 18;
+  // A match's count in, in ms still to go, and the number last shown (0 for "Go"), and until when "Go" shows.
+  f64 countdownMs = 0.0;
+  i32 countShown = -1;
+  f64 goUntil = 0.0;
+  // What the game-over card last showed: 0 nothing, 1 you topped out with the match still on, 2 the game over.
+  i32 endShown = 0;
   bool pauseAsked = false;
   bool paused = false;
   bool hint = false;
@@ -1273,6 +1406,7 @@ export async i32 main(Page page) {
   // starts one cycle again, and running out with none left ends the game. `bankNext` is what the piece just placed
   // left over, for the next.
   bool timerOn = false;
+  // The level chosen: the timer's, and the AI's in a match.
   i32 timerLevel = 18;
   // Where the mouse is over the board, in the canvas's own pixels, for the ring; a finger's aim shows no ring.
   f64 mouseX = -1.0;
@@ -1346,11 +1480,13 @@ export async i32 main(Page page) {
   fn<void()> fingerAim = () => {
     f64 i = aimI0 + (fingerY - fingerY0) / cellPx;
     f64 j = aimJ0 + (fingerX - fingerX0) / cellPx;
-    f64 top = TOP_ROW as f64;
+    f64 top = AIM_TOP as f64;
     f64 bottom = (TOP_ROW + ROWS) as f64 - 0.01;
     aim(i < top ? top : (i > bottom ? bottom : i), j < 0.0 ? 0.0 : (j > 9.99 ? 9.99 : j));
   };
   canvas.on("pointermove", Listen.none(), (ElementEvent e) => {
+    // Paused, the aim stays where it was: nothing on the board moves.
+    if (paused) { return; }
     if (e.pointer == finger) {
       aimedByFinger = true;
       fingerX = e.x as f64;
@@ -1369,6 +1505,11 @@ export async i32 main(Page page) {
     }
   });
   canvas.on("pointerdown", Listen.keys("* capture"), (ElementEvent e) => {
+    // A press on the paused board resumes, and does nothing else.
+    if (paused) {
+      pauseAsked = true;
+      return;
+    }
     if (e.pointer == mousePointer) {
       mouseDown = true;
       aimedByFinger = false;
@@ -1422,7 +1563,7 @@ export async i32 main(Page page) {
   });
   canvas.on("wheel", Listen.all(), (ElementEvent e) => {
     i32 turned = parseInt(e.value.len() > 0 && e.value.slice(0, 1) == "-" ? e.value.slice(1, e.value.len()) : e.value);
-    if (turned == 0) { return; }
+    if (turned == 0 || paused) { return; }
     cycle = cycle + (e.value.slice(0, 1) == "-" ? NEARBY - 1 : 1);
     ticked = true;
     dirty = true;
@@ -1433,7 +1574,7 @@ export async i32 main(Page page) {
     page.resumeAudio();
     // Typing a code or a nickname is not playing.
     if (e.target.tag == "input") { return; }
-    if (e.value == "Shift") { cycle++; ticked = true; dirty = true; }
+    if (e.value == "Shift") { if (!paused) { cycle++; ticked = true; dirty = true; } }
     else if (e.value == " " || e.value == "Enter") { dropAsked = true; }
     else if (e.value == "h" || e.value == "H") { if (aiLevel < 0) { hint = !hint; dirty = true; } }
     else if (e.value == "m" || e.value == "M") { musicOn = !musicOn; audioChanged = true; }
@@ -1445,7 +1586,7 @@ export async i32 main(Page page) {
     page.resumeAudio();
   });
   dropButton.on("click", Listen.none(), (ElementEvent e) => { dropAsked = true; });
-  cycleButton.on("click", Listen.none(), (ElementEvent e) => { cycle++; ticked = true; dirty = true; });
+  cycleButton.on("click", Listen.none(), (ElementEvent e) => { if (!paused) { cycle++; ticked = true; dirty = true; } });
   soundButton.on("click", Listen.none(), (ElementEvent e) => { soundOn = !soundOn; audioChanged = true; });
   musicButton.on("click", Listen.none(), (ElementEvent e) => { musicOn = !musicOn; audioChanged = true; });
   // The mouse off the board: no ring.
@@ -1456,7 +1597,25 @@ export async i32 main(Page page) {
     modeValue = e.value;
     modeAsked = true;
   });
+  levelPick.on("input", Listen.none(), (ElementEvent e) => {
+    levelValue = parseInt(e.value);
+    levelAsked = true;
+  });
   newButton.on("click", Listen.none(), (ElementEvent e) => { fresh = true; seed = 0; });
+  endNew.on("click", Listen.none(), (ElementEvent e) => { fresh = true; seed = 0; });
+  // A level down or up: a new game at it, whatever the mode with a level.
+  endLower.on("click", Listen.none(), (ElementEvent e) => {
+    levelValue = timerLevel - 1;
+    levelAsked = true;
+    fresh = true;
+    seed = 0;
+  });
+  endHigher.on("click", Listen.none(), (ElementEvent e) => {
+    levelValue = timerLevel + 1;
+    levelAsked = true;
+    fresh = true;
+    seed = 0;
+  });
   exportButton.on("click", Listen.none(), (ElementEvent e) => { exportAsked = true; });
   deleteButton.on("click", Listen.none(), (ElementEvent e) => {
     if (deleteArmed) { deleteAsked = true; }
@@ -1511,6 +1670,8 @@ export async i32 main(Page page) {
   Sound droopSound = page.sound(droop(false), RATE);
   Sound blunderSound = page.sound(droop(true), RATE);
   Sound fallSound = page.sound(fall(), RATE);
+  Sound winSound = page.sound(win(), RATE);
+  Sound countSound = page.sound(clearing(1), RATE);
   Sound loopSound = page.sound(music(), RATE);
   Voice[] musicVoice = Voice[]();
   auto audioPrefs = await page.sys.readFile("coach-audio.txt");
@@ -1634,17 +1795,27 @@ export async i32 main(Page page) {
     // A match chosen, or left, starts a new game; a timer is put on or off the game under way.
     if (modeAsked) {
       modeAsked = false;
-      i32 level = modeValue.len() > 2 && modeValue.slice(0, 2) == "vs" ? parseInt(modeValue.slice(2, modeValue.len())) : -1;
-      if (level < 0) {
-        timerOn = modeValue != "off";
-        if (timerOn) { timerLevel = parseInt(modeValue.slice(1, modeValue.len())); }
-        timerChanged = true;
-      }
+      i32 level = modeValue == "vs" ? timerLevel : -1;
+      if (level < 0) { timerOn = modeValue == "timer"; }
+      timerChanged = true;
       if (level >= 0 || aiLevel >= 0) {
         fresh = true;
         seed = 0;
       }
       aiLevel = level;
+    }
+    // Another level: the timer's from the next piece, or a new match at it.
+    if (levelAsked) {
+      levelAsked = false;
+      if (levelValue >= 0 && levelValue <= MAX_LEVEL) {
+        timerLevel = levelValue;
+        timerChanged = true;
+        if (aiLevel >= 0) {
+          aiLevel = timerLevel;
+          fresh = true;
+          seed = 0;
+        }
+      }
     }
     if (fresh) {
       fresh = false;
@@ -1683,6 +1854,10 @@ export async i32 main(Page page) {
       winner = 0;
       aiDrawn = false;
       if (aiLevel >= 0) { hint = false; }
+      countdownMs = aiLevel >= 0 ? 3000.0 : 0.0;
+      countShown = -1;
+      goUntil = 0.0;
+      endShown = -1;
       timerChanged = true;
       aiCard.attr("class", aiLevel >= 0 ? "card" : "card hidden");
       aiTitle.text("The AI · level \{aiLevel}");
@@ -1752,6 +1927,13 @@ export async i32 main(Page page) {
         if (moves.len() > 0) {
           if (board.finished) { over = true; }
           quick.text("Picked up your saved game at move \{moves.len() + 1}.");
+          // Straight into the game, paused, rather than the start screen: the board is there to look at first.
+          if (!over) {
+            paused = true;
+            pauseWhat.text("Your saved game");
+            introOpen = false;
+            intro.attr("class", "intro hidden");
+          }
           expectDd.text(thousands(whole(judgeValue(moves.get(moves.len() - 1), moves.get(moves.len() - 1).choice) as f64)));
           reviewChanged = true;
           worstChanged = true;
@@ -1840,8 +2022,10 @@ export async i32 main(Page page) {
     lastFrame = now;
     if (timerChanged) {
       timerChanged = false;
-      modePick.prop("value", aiLevel >= 0 ? "vs\{aiLevel}" : (timerOn ? "t\{timerLevel}" : "off"));
+      modePick.prop("value", aiLevel >= 0 ? "vs" : (timerOn ? "timer" : "practice"));
       modePick.attr("class", aiLevel >= 0 || timerOn ? "on" : "");
+      levelPick.prop("value", "\{timerLevel}");
+      levelPick.attr("class", aiLevel >= 0 || timerOn ? "" : "hidden");
       if (canSave) { await page.sys.writeFile("coach-timer.txt", ((timerOn ? "on" : "off") + " level=\{timerLevel}").toBytes()); }
       // Turned on or changed mid-piece, the piece gets one whole cycle at the level, and nothing banked.
       if (piece >= 0 && !over) { timerCycle = pieceMs(timerLevel); }
@@ -1853,14 +2037,17 @@ export async i32 main(Page page) {
     }
     // Hidden mid-game, the page pauses itself, so it comes back blurred rather than with the game showing.
     if (!page.visible() && !paused && !introOpen && ((piece >= 0 && !over) || (aiLevel >= 0 && winner == 0))) { pauseAsked = true; }
+    // A game that is over, match and all, has nothing to pause.
+    bool finished = over && (aiLevel < 0 || winner != 0);
     if (pauseAsked) {
       pauseAsked = false;
-      if (!introOpen) {
+      if (!introOpen && (paused || !finished)) {
         paused = !paused;
+        if (!paused) { pauseWhat.text("Paused"); }
         dirty = true;
       }
     }
-    boardWrap.attr("class", paused ? "boardwrap paused" : "boardwrap");
+    boardWrap.attr("class", paused ? "boardwrap paused" : (over ? "boardwrap ended" : "boardwrap"));
     pauseNote.attr("class", paused ? "pausenote" : "pausenote hidden");
     pauseIcon.text(paused ? "▶" : "❚❚");
     pauseWord.text(paused ? "Resume" : "Pause");
@@ -1871,7 +2058,17 @@ export async i32 main(Page page) {
 
     // **The match**: its clock runs while play can go on; the AI places a piece when one is due (at most one a frame,
     // so a frame spent judging does not bunch them up), and a lead of `LEAD_MS` held for `HOLD_MS` wins.
-    if (aiLevel >= 0 && winner == 0 && !introOpen && !redAskOpen && !paused && page.visible()) {
+    // **The count in**: 3, 2, 1 over the board before a match's clock starts, and "Go" as it does.
+    if (aiLevel >= 0 && countdownMs > 0.0 && !introOpen && !paused && page.visible()) {
+      countdownMs -= frameMs;
+      i32 count = countdownMs > 0.0 ? (countdownMs / 1000.0).ceil() as~ i32 : 0;
+      if (count != countShown) {
+        countShown = count;
+        if (count == 0) { goUntil = now + 700.0; }
+        if (soundOn) { if (count == 0) { bellSound.play(0.9); } else { countSound.play(0.8); } }
+      }
+    }
+    if (aiLevel >= 0 && winner == 0 && countdownMs <= 0.0 && !introOpen && !redAskOpen && !paused && page.visible()) {
       matchMs += frameMs;
       // The AI's next piece is asked about as soon as the last is placed, so its answer is ready when the piece is due.
       if (!aiOver && !aiWaiting) {
@@ -1941,7 +2138,7 @@ export async i32 main(Page page) {
         }
         quick.attr("class", winner == 1 ? "quick great" : (winner == -1 ? "quick awful" : "quick"));
         quick.text(winner == 1 ? "You win the match." : (winner == -1 ? "The AI wins the match." : "The match is a draw."));
-        if (soundOn) { if (winner == 1) { bellSound.play(0.9); } else if (winner == -1) { fallSound.play(1.0); } }
+        if (soundOn) { if (winner == 1) { winSound.play(0.9); } else if (winner == -1) { fallSound.play(1.0); } }
         dirty = true;
       }
     }
@@ -1976,7 +2173,65 @@ export async i32 main(Page page) {
       }
     }
 
-    bool timing = timerOn && aiLevel < 0 && !paused && !over && piece >= 0 && ps.len() > 0 && !introOpen && !redAskOpen && page.visible();
+    // The big number over the board: the count in, then a winning lead's seconds left.
+    string bigText = "";
+    string bigClass = "bigcount";
+    if (aiLevel >= 0 && !paused && !introOpen) {
+      if (countdownMs > 0.0) {
+        i32 shown = countShown > 0 ? countShown : 3;
+        bigText = "\{shown}";
+      } else if (now < goUntil) {
+        bigText = "Go";
+      } else if (winner == 0 && leader != 0) {
+        i32 left = ((HOLD_MS - (matchMs - leadSince)) / 1000.0).ceil() as~ i32;
+        bigText = "\{left}";
+        bigClass = leader == 1 ? "bigcount win" : "bigcount lose";
+      }
+    }
+    bigCount.text(bigText);
+    bigCount.attr("class", bigText.len() > 0 ? bigClass : "bigcount hidden");
+
+    // **The game over**, on the board: what happened, a match's scores over its time, and new games to start.
+    i32 endNow = !over ? 0 : (aiLevel >= 0 && winner == 0 ? 1 : 2);
+    if (endNow != endShown) {
+      endShown = endNow;
+      endCard.attr("class", endNow == 0 ? "endcard hidden" : "endcard");
+      string title = "";
+      string mood = "";
+      string said = "";
+      if (aiLevel >= 0 && winner == 0) {
+        title = "Topped out";
+        said = "The AI plays on: \{thousands(board.score)} to beat.";
+      } else if (aiLevel >= 0) {
+        title = winner == 1 ? "You win" : (winner == -1 ? "The AI wins" : "A draw");
+        mood = winner == 1 ? "great" : (winner == -1 ? "awful" : "");
+        said = "\{thousands(board.score)} to \{thousands(aiBoard.score)}"
+             + (winner == 2 ? "" : (over && aiOver ? " · ahead at the end" : " · 20 s ahead for ten seconds"));
+      } else {
+        bool cleared = board.linesCleared >= 130;
+        title = cleared ? "All 130 lines" : (outOfTime ? "Out of time" : "Topped out");
+        mood = cleared ? "great" : "awful";
+        said = "\{thousands(board.score)} points in \{moves.len()} \{moves.len() == 1 ? "piece" : "pieces"}";
+      }
+      endTitle.text(title);
+      endTitle.attr("class", mood);
+      endLine.text(said);
+      if (endNow == 2 && aiLevel >= 0) {
+        drawScores(endGraph, youScores, youTimes, aiScores, aiTimes, matchMs);
+        endGraph.attr("class", "");
+      } else {
+        endGraph.attr("class", "hidden");
+      }
+      bool levelled = aiLevel >= 0 || timerOn;
+      endLevels.attr("class", levelled ? "levels" : "levels hidden");
+      endLower.text("↓ Level \{timerLevel - 1}");
+      endLower.attr("class", timerLevel > 0 ? "" : "hidden");
+      endHigher.text("Level \{timerLevel + 1} ↑");
+      endHigher.attr("class", timerLevel < MAX_LEVEL ? "" : "hidden");
+    }
+
+    // The first piece of a timed game has all the time it wants: the clock starts with the second, with a full bank.
+    bool timing = timerOn && aiLevel < 0 && moves.len() > 0 && !paused && !over && piece >= 0 && ps.len() > 0 && !introOpen && !redAskOpen && page.visible();
     if (timing) {
       timerLeft -= frameMs;
       if (timerLeft <= 0.0) {
@@ -2025,14 +2280,24 @@ export async i32 main(Page page) {
       draggedEver = true;
       if (canSave) { await page.sys.writeFile("coach-dragged.txt", "dragged".toBytes()); }
     }
-    dragHint.attr("class", !draggedEver && !introOpen && !over && piece >= 0 ? "draghint" : "draghint hidden");
+    dragHint.attr("class", !draggedEver && !introOpen && !over && piece >= 0 && countdownMs <= 0.0 ? "draghint" : "draghint hidden");
     bool timerShown = timerOn && aiLevel < 0 && !introOpen;
     timerRow.attr("class", timerShown ? "timer" : "timer hidden");
     // With a mouse, the time shows only in the rings by the pointer: the board's edge is for a finger, which has none.
     bool mouseUsed = !aimedByFinger && mousePointer != -2;
     timeFrame.attr("class", timerShown && !mouseUsed ? "timeframe" : "timeframe hidden");
     bool ringShown = timerShown && !over && !aimedByFinger && mouseX >= 0.0;
-    timeRing.attr("class", ringShown ? "timering" : "timering hidden");
+    // In a match the ring by the pointer shows the lead instead: filling green as yours grows to a winning 20 s, red
+    // as the AI's does. Only by a mouse's pointer: a finger has none, and the bar over the board shows it too.
+    bool leadRing = aiLevel >= 0 && !introOpen && !over && winner == 0 && countdownMs <= 0.0 && !aimedByFinger && mouseX >= 0.0;
+    timeRing.attr("class", ringShown || leadRing ? "timering" : "timering hidden");
+    if (leadRing) {
+      f64 share = (leadMs < 0.0 ? 0.0 - leadMs : leadMs) / LEAD_MS;
+      if (share > 1.0) { share = 1.0; }
+      string degrees = "\{(share * 3600.0).floor() / 10.0}deg";
+      timeRing.attr("style", "left: \{(1000.0 * mouseX / ((10 * CELL) as f64)).floor() / 10.0}%; top: \{(1000.0 * mouseY / ((ROWS * CELL) as f64)).floor() / 10.0}%; background: conic-gradient("
+                    + (leadMs >= 0.0 ? "#3fb27f" : "#ef5a52") + " 0 \{degrees}, rgba(255, 255, 255, .2) \{degrees} 360deg)");
+    }
     // The bank is what is left beyond one cycle: it drains first, outside the ring and the edge.
     f64 bankShare = timerShown && !over && timerCycle > 0.0 ? (timerLeft - timerCycle) / timerCycle : 0.0;
     if (bankShare > 1.0) { bankShare = 1.0; }
@@ -2066,7 +2331,12 @@ export async i32 main(Page page) {
       ticked = false;
       if (soundOn) { tickSound.play(0.7); }
     }
-    if (over && !wasOver && moves.len() > 0 && soundOn) { fallSound.play(1.0); }
+    // A game's end: all 130 lines cleared is a win; a match's result has its own tune, so topping out in one only droops.
+    if (over && !wasOver && moves.len() > 0 && soundOn && aiLevel < 0) {
+      if (board.linesCleared >= 130) { winSound.play(0.9); } else { fallSound.play(1.0); }
+    } else if (over && !wasOver && moves.len() > 0 && soundOn && winner == 0) {
+      blunderSound.play(0.9);
+    }
     wasOver = over;
     if (audioChanged || (touched && musicOn && musicVoice.len() == 0)) {
       if (musicOn && musicVoice.len() == 0 && touched) { musicVoice = [loopSound.loop(0.55)]; }
@@ -2301,7 +2571,7 @@ export async i32 main(Page page) {
       redBackAsked = false;
       redEndAsked = false;
     }
-    if (dropAsked && (introOpen || redAskOpen || paused)) { dropAsked = false; }
+    if (dropAsked && (introOpen || redAskOpen || paused || (aiLevel >= 0 && countdownMs > 0.0))) { dropAsked = false; }
     if (dropAsked) {
       dropAsked = false;
       if (deleteArmed) {
@@ -2318,10 +2588,10 @@ export async i32 main(Page page) {
       if (!over && k >= 0) {
         i32 span = ps.len() < NEARBY ? ps.len() : NEARBY;
         string how = "\"hint\":\{hint},\"input\":\"\{aimedByFinger ? "touch" : "mouse"}\",\"step\":\{cycle % span}"
-                   + ",\"level\":\{timerOn ? timerLevel : -1},\"limit\":\{timerOn ? whole(timerLimit) : 0},\"bank\":\{timerOn ? whole(timerBank) : 0}"
+                   + ",\"level\":\{timerOn ? timerLevel : -1},\"limit\":\{timerOn && moves.len() > 0 ? whole(timerLimit) : 0},\"bank\":\{timerOn ? whole(timerBank) : 0}"
                    + ",\"lives\":\{timerOn ? lives : 0},\"ai\":\{aiLevel}";
         // What is left of this piece's time goes to the next, up to one cycle.
-        bankNext = timerOn ? (timerLeft < timerCycle ? (timerLeft > 0.0 ? timerLeft : 0.0) : timerCycle) : 0.0;
+        bankNext = timerOn ? (moves.len() == 0 || timerLeft >= timerCycle ? timerCycle : (timerLeft > 0.0 ? timerLeft : 0.0)) : 0.0;
         Move m = Move(moves.len() + 1, board, colours, piece, ps, cs, q, la, k, page.now() - shownAt, how, sharing, false, 0, 0.0, 0);
         moves.push(m);
         if (pending < 0) { pending = moves.len() - 1; }
