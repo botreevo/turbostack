@@ -202,7 +202,9 @@ Node page() {
         </ul>
         <p>To play on another device, choose <em>Link another device</em> for a code that works once within ten minutes,
           and enter it on the other device under <em>Have a link code or account key?</em>. The account key works there
-          too, at any time.</p>
+          too, at any time. If that device was already signed in to another account, the two are merged: its games
+          and history join this account, its saved game is kept (or listed as unfinished if this account has one going),
+          and its key leads to the merged account from then on.</p>
         <p>Games are kept for 12 months from when they started, then deleted, with their lines in your history. They
           may be used to train and evaluate models, and are published only in aggregate. The server keeps daily backups
           for 14 days, so anything deleted here is gone from them within 14 days too.</p>
