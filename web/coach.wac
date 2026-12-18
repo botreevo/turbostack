@@ -356,7 +356,7 @@ f64[] centreOf(Placement p) {
 }
 
 /**
- * The aim's targets, spread (a dev option, `?dev`): `centres` (row then column for each) pushed apart where two are
+ * The aim's targets, spread (on by default; `?dev` can turn it off): `centres` (row then column for each) pushed apart where two are
  * nearer than a cell, each pulled back a little toward its centre, and none nearer an edge of the board than half a
  * cell — so the rotations of a piece about one point stop sharing it.
  */
@@ -1559,8 +1559,9 @@ export async i32 main(Page page) {
   bool introPlayAsked = false;
   // The red-zone question: asked once, then never again (kept in the browser's storage where there is some).
   bool redOK = false;
-  // The dev options (`?dev`): the aim's targets spread apart, and each placement's region drawn.
-  bool spreadOn = false;
+  // The dev options (`?dev`): the aim's targets spread apart — on, unless turned off there — and each placement's
+  // region drawn.
+  bool spreadOn = true;
   bool regionsOn = false;
   bool devChanged = false;
   bool redAskOpen = false;
@@ -1868,7 +1869,8 @@ export async i32 main(Page page) {
 
   // A coach server, if one served this page: only its `/api/me` answers with "sharing". A page opened from a disk has
   // no origin, and a static site answers 404, so either way accounts are never offered.
-  // `?dev` in the address shows the dev options, as they were last left; without it they are off.
+  // `?dev` in the address shows the dev options, as they were last left; without it the aim's targets are spread and
+  // no regions are drawn.
   Result<Site, string> site = await Site.of(page.sys);
   string address = site.isOk() ? site.ok()!.address : "";
   i32 queryAt = address.indexOf("?");
@@ -1876,7 +1878,7 @@ export async i32 main(Page page) {
   if (query.indexOf("&dev&") >= 0 || query.indexOf("&dev=") >= 0) {
     devBox.attr("class", "dev");
     string devPrefs = string.fromBytes((await page.sys.readFile("coach-dev.txt")).orElse(u8[]()));
-    spreadOn = devPrefs.indexOf("spread") >= 0;
+    spreadOn = devPrefs.indexOf("nospread") < 0;
     regionsOn = devPrefs.indexOf("regions") >= 0;
     spreadBox.prop("checked", spreadOn ? "true" : "false");
     regionsBox.prop("checked", regionsOn ? "true" : "false");
@@ -1991,7 +1993,7 @@ export async i32 main(Page page) {
       targets = spreadOn ? spreadOut(centres) : centres;
       regionMap = i32[]();
       dirty = true;
-      if (canSave) { await page.sys.writeFile("coach-dev.txt", ((spreadOn ? "spread " : "") + (regionsOn ? "regions" : "")).toBytes()); }
+      if (canSave) { await page.sys.writeFile("coach-dev.txt", ((spreadOn ? "spread" : "nospread") + (regionsOn ? " regions" : "")).toBytes()); }
     }
     // A mode chosen from the menu starts a new game in it.
     // A match chosen, or left, starts a new game; a timer is put on or off the game under way.
