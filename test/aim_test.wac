@@ -1,0 +1,42 @@
+import { NONE, bestIncluding, bestOf } from "../web/judge.wac";
+import { Check } from "./check.wac";
+import { Board, Placement, PIECE_T, PIECE_O, PIECE_I } from "../src/board.wac";
+import { closest, nextGrid } from "../web/aim.wac";
+
+export string test_clockwise() {
+  Check t = Check.create();
+  Board b = Board.empty(130);
+  Placement[] ps = b.placements(PIECE_T);
+  i32 k = 0;
+  for (i32 expected in [0x4C40, 0x4E00, 0x4640, 0x0E40]) {
+    t.ok(nextGrid(ps, k) == expected, "clockwise T rotation");
+    for (i32 x = 0; x < ps.len(); x++) { if (ps[x].grid == expected) { k = x; } }
+  }
+  ps = b.placements(PIECE_O);
+  t.ok(nextGrid(ps, 0) == ps[0].grid, "square unchanged");
+  ps = b.placements(PIECE_I);
+  t.ok(nextGrid(ps, ps.len() - 1) == ps[0].grid, "line wraps");
+  return t.report();
+}
+
+export string test_locked_aim() {
+  Check t = Check.create();
+  Placement[] ps = [Placement(1, 0, 0), Placement(1, 0, 2), Placement(2, 0, 3)];
+  f64[] points = [0.0, 0.0, 0.0, 2.0, 0.0, 3.0];
+  t.ok(closest(ps, points, 1, 0.0, 3.0) == 1, "only closest matching orientation");
+  t.ok(closest(ps, points, 1, 0.0, 0.0) == 0, "locked piece follows target");
+  t.ok(closest(ps, points, 0, 0.0, 3.0) == 2, "unlocked considers all");
+  return t.report();
+}
+
+export string test_preview_judgement() {
+  Check t = Check.create();
+  f32[] q = f32[].filled(4, 12.0 as~ f32);
+  f32[] la = f32[].filled(4, 10.0 as~ f32);
+  la[3] = NONE;
+  t.ok(bestOf(q, la) == 3, "unexamined move uses its greedy value");
+  t.ok(bestIncluding(q, la, 3, 9.0 as~ f32) == 0, "preview substitutes only the current candidate");
+  t.ok(bestIncluding(q, la, 3, 10.0 as~ f32) == 0, "same tie break as post-placement judge");
+  t.ok(bestOf(q, la) == 3 && la[3] == NONE, "aiming leaves the judge inputs untouched");
+  return t.report();
+}
