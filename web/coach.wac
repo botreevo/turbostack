@@ -91,7 +91,7 @@ import { ValueConfig, ValueNet } from "../src/value.wac";
 import { parseInt, parseNumber, splitOn } from "../src/text.wac";
 import { dualWeights } from "./dualweights.wac";
 import { AIM_TOP, COLOURS, ENDING, ROWS, TOP_ROW, cellsOf, coloured, drawRace, ordinal, px, render, svgPart, thousands, whole } from "./draw.wac";
-import { COUNTING, DONE, HOLD_MS, LEAD_BONUS, LEAD_MS, LOBBY, PLAYING, Rival, RoomView, UNHEARD, handicapShown, nameOf } from "./room.wac";
+import { COUNTING, DONE, HOLD_MS, LEAD_BONUS, LEAD_MS, LOBBY, NOTCHES, PLAYING, Rival, RoomView, UNHEARD, handicapShown, multiplierOf, nameOf } from "./room.wac";
 import { RATE, landing, tick, clearing, bell, droop, fall, win, music } from "./sounds.wac";
 
 /** Pixels per cell on the board, and on the small board that shows a move judged. */
@@ -846,10 +846,11 @@ static string STYLE = """
   .roomwho div:first-child { border-top: none; }
   .roomwho div b { color: var(--text); font-size: 1rem; }
   .roomwho div.away { opacity: .55; }
-  .roomwho div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .roomwho .handicap { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--text); font-variant-numeric: tabular-nums; }
-  .roomwho .handicap span { min-width: 3.2em; text-align: center; font-weight: 600; }
-  .roomwho .handicap button { min-height: 30px; min-width: 30px; padding: 0; border-radius: 8px; font-weight: 700; }
+  .roomwho div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
+  .roomwho .handicap { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 250px; justify-content: flex-end; color: var(--text); font-variant-numeric: tabular-nums; }
+  .roomwho .handicap span { min-width: 3.6em; text-align: right; font-weight: 600; flex: none; }
+  .roomwho .handicap input { flex: 1 1 auto; min-width: 90px; max-width: 220px; accent-color: var(--accent); }
+  .roomwho .handicap button { flex: none; min-height: 30px; min-width: 30px; padding: 0; border-radius: 8px; font-weight: 700; }
   .roomsuggest { margin: 0 0 12px; border: 1px solid var(--accent); border-radius: 12px; padding: 10px 12px; }
   .roomsuggest.hidden { display: none; }
   .roomsuggest p { margin: 0 0 8px; font-size: .9rem; }
@@ -2000,7 +2001,7 @@ export async i32 main(Page page) {
   // What the room's host has asked of it: a seat's handicap, an answer to the handicaps it suggests ("apply", "never",
   // or "later", which only puts the suggestion away until the next match), and the end card's button.
   i32 handicapSeat = -1;
-  f64 handicapTo = 1.0;
+  i32 handicapTo = 0;
   string suggestAsked = "";
   bool suggestLater = false;
   bool endAsked = false;
@@ -2035,7 +2036,7 @@ export async i32 main(Page page) {
     }
     if (handicapSeat >= 0) {
       if (roomOn && roomSock.len() > 0 && room.state == LOBBY && room.you == room.host) {
-        roomSock[0].send("{\"t\":\"handicap\",\"seat\":\{handicapSeat},\"x\":\{(handicapTo * 100.0).round() / 100.0}}");
+        roomSock[0].send("{\"t\":\"handicap\",\"seat\":\{handicapSeat},\"k\":\{handicapTo}}");
       }
       handicapSeat = -1;
     }
@@ -2799,19 +2800,31 @@ export async i32 main(Page page) {
             if (x == room.host) { who.appendText(" · starts the match"); }
             // The handicap: the host's to set, a tenth at a time, and shown to the others once anyone has one.
             if (hosting) {
+              // A slider across the whole scale, a tenth to ten, and a notch at a time either side of it. The slider
+              // says its multiplier as it is dragged, and tells the room when it is let go.
               i32 seat = x;
-              f64 was = r.handicap;
+              i32 was = r.notch;
               Element set = row.append("span");
               set.attr("class", "handicap");
               Element less = set.append("button");
               less.text("−");
               less.attr("aria-label", "Lower \{nameOf(r)}'s handicap");
-              less.on("click", Listen.none(), (ElementEvent e) => { handicapSeat = seat; handicapTo = was - 0.1; });
-              set.append("span").text(r.scaled());
+              less.on("click", Listen.none(), (ElementEvent e) => { handicapSeat = seat; handicapTo = was - 1; });
+              Element slide = set.append("input");
+              slide.attr("type", "range");
+              slide.attr("min", "\{0 - NOTCHES}");
+              slide.attr("max", "\{NOTCHES}");
+              slide.attr("step", "1");
+              slide.attr("aria-label", "\{nameOf(r)}'s handicap");
+              slide.prop("value", "\{was}");
+              Element shown = set.append("span");
+              shown.text(r.scaled());
+              slide.on("input", Listen.none(), (ElementEvent e) => { shown.text(handicapShown(multiplierOf(parseInt(e.value)))); });
+              slide.on("change", Listen.none(), (ElementEvent e) => { handicapSeat = seat; handicapTo = parseInt(e.value); });
               Element more = set.append("button");
               more.text("+");
               more.attr("aria-label", "Raise \{nameOf(r)}'s handicap");
-              more.on("click", Listen.none(), (ElementEvent e) => { handicapSeat = seat; handicapTo = was + 0.1; });
+              more.on("click", Listen.none(), (ElementEvent e) => { handicapSeat = seat; handicapTo = was + 1; });
             } else if (handicapped) {
               Element set = row.append("span");
               set.attr("class", "handicap");
@@ -2824,7 +2837,7 @@ export async i32 main(Page page) {
           }
           string hostName = room.host >= 0 && room.host < room.seats.len() ? nameOf(room.seats.get(room.host)) : "the host";
           string between = room.game > 0 ? "Match \{room.game + 1} is next. Players can join or leave now. " : "Send the others this room's link or its code. ";
-          roomSaid.text(hosting ? between + "Start the match once everyone is in: nobody can join while it is on. A handicap multiplies a player's score in the race."
+          roomSaid.text(hosting ? between + "Start the match once everyone is in: nobody can join while it is on. A handicap multiplies a player's score in the race, from a tenth to ten."
                                 : (room.game > 0 ? "Match \{room.game + 1} is next. " : "") + "Waiting for \{hostName} to start the match."
                                   + (handicapped ? " A handicap multiplies a player's score in the race." : ""));
           roomInvite.text("");

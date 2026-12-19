@@ -41,10 +41,11 @@ export struct Rival {
   bool stale;
   /** What the race multiplies their score by, and how many of the room's matches they have played. */
   f64 handicap;
+  i32 notch;
   i32 games;
 
   Rival named(string name, bool here) {
-    return Rival(name, here, 0, false, Board.empty(130), u8[].filled(200, 0 as u8), 0, Vec.create(), Vec.create(), true, 1.0, 0);
+    return Rival(name, here, 0, false, Board.empty(130), u8[].filled(200, 0 as u8), 0, Vec.create(), Vec.create(), true, 1.0, 0, 0);
   }
 
   /** Their score as the race counts it. */
@@ -82,12 +83,47 @@ export struct Rival {
   f64 scoredAt(this) { return this.times.len() == 0 ? 0.0 : this.times.get(this.times.len() - 1); }
 }
 
-/** A handicap as it is shown: "×1", "×1.5", "×1.25". */
+/**
+ * The referee's scale, the same here so both count a score alike (`server/match.wac`). A handicap is set in notches on an exponential scale: each notch multiplies by the same amount, `NOTCHES` of them to
+ * a factor of ten, from a tenth (`-NOTCHES`) through 1 (notch 0) to ten times (`NOTCHES`). So a step is the same
+ * change in the race wherever on the scale it is made.
+ */
+export static i32 NOTCHES = 40;
+/** One notch: the fortieth root of ten. */
+static f64 NOTCH = 1.0592537251772889;
+
+/** The multiplier at notch `k`, which is held within the scale. */
+export f64 multiplierOf(i32 k) {
+  if (k < 0 - NOTCHES) { k = 0 - NOTCHES; }
+  if (k > NOTCHES) { k = NOTCHES; }
+  if (k == NOTCHES) { return 10.0; }
+  if (k == 0 - NOTCHES) { return 0.1; }
+  f64 x = 1.0;
+  for (i32 i = 0; i < k; i++) { x = x * NOTCH; }
+  for (i32 i = 0; i > k; i--) { x = x / NOTCH; }
+  return x;
+}
+
+/** A handicap as it is shown, to two places: "×1.00", "×1.12", "×10.00". */
 export string handicapShown(f64 x) {
   i32 h = (x * 100.0).round() as~ i32;
-  string text = "×\{h / 100}";
-  if (h % 100 == 0) { return text; }
-  return text + "." + (h % 10 == 0 ? "\{h % 100 / 10}" : ((h % 100 < 10 ? "0" : "") + "\{h % 100}"));
+  return "×\{h / 100}." + (h % 100 < 10 ? "0" : "") + "\{h % 100}";
+}
+
+/** The notch whose multiplier is nearest `x`, as a ratio; the lowest for nothing or less. */
+export i32 notchOf(f64 x) {
+  if (!(x > 0.0)) { return 0 - NOTCHES; }
+  i32 best = 0;
+  f64 off = 1.0e300;
+  for (i32 k = 0 - NOTCHES; k <= NOTCHES; k++) {
+    f64 m = multiplierOf(k);
+    f64 ratio = m > x ? m / x : x / m;
+    if (ratio < off) {
+      off = ratio;
+      best = k;
+    }
+  }
+  return best;
 }
 
 i32 intOf(JsonValue? v, i32 otherwise) {
@@ -178,11 +214,15 @@ export struct RoomView {
     return out.toArray();
   }
 
-  /** Seat `a`'s lead over seat `b` at `ms`, in milliseconds at `a`'s average pace: negative when `b` is ahead. */
+  /**
+   * Seat `a`'s lead over seat `b` at `ms`, in milliseconds at the average pace of whichever is ahead: negative when
+   * `b` is. The tetris a pace counts more is multiplied by the leader's handicap, as the referee's is.
+   */
   f64 leadOf(this, i32 a, i32 b, f64 ms) {
-    f64 x = this.seats.get(a).counted() + LEAD_BONUS;
-    f64 y = this.seats.get(b).counted() + LEAD_BONUS;
-    return ms * (x - y) / (x > y ? x : y);
+    Rival x = this.seats.get(a);
+    Rival y = this.seats.get(b);
+    Rival ahead = x.counted() >= y.counted() ? x : y;
+    return ms * (x.counted() - y.counted()) / (ahead.counted() + LEAD_BONUS * ahead.handicap);
   }
 
   /** One line from the server, at the page's time `now`. */
@@ -198,7 +238,7 @@ export struct RoomView {
       this.host = intOf(v.member("host"), 0);
       auto suggested = v.member("suggest")?.array();
       this.suggest = f64[].filled(suggested is null ? 0 : suggested!.len(), 1.0);
-      for (i32 i = 0; i < this.suggest.len(); i++) { this.suggest[i] = suggested!.get(i).number() ?? 1.0; }
+      for (i32 i = 0; i < this.suggest.len(); i++) { this.suggest[i] = multiplierOf(intOf(suggested!.get(i), 0)); }
       this.leader = intOf(v.member("leader"), -1);
       this.leadSince = v.member("since")?.number() ?? 0.0;
       this.ms0 = v.member("ms")?.number() ?? 0.0;
@@ -216,7 +256,8 @@ export struct RoomView {
         }
         r.place = intOf(s.member("place"), 0);
         r.over = s.member("over")?.boolean() ?? false;
-        r.handicap = s.member("x")?.number() ?? 1.0;
+        r.notch = intOf(s.member("k"), 0);
+        r.handicap = multiplierOf(r.notch);
         r.games = intOf(s.member("games"), 0);
         this.seats.push(r);
       }
@@ -245,7 +286,8 @@ export struct RoomView {
         Rival r = this.seats.get(i);
         r.name = seats!.get(i).member("name")?.text() ?? "";
         r.here = seats!.get(i).member("here")?.boolean() ?? false;
-        r.handicap = seats!.get(i).member("x")?.number() ?? 1.0;
+        r.notch = intOf(seats!.get(i).member("k"), 0);
+        r.handicap = multiplierOf(r.notch);
         r.games = intOf(seats!.get(i).member("games"), 0);
       }
       this.host = intOf(v.member("host"), 0);
