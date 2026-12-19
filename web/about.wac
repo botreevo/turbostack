@@ -190,7 +190,8 @@ Node page() {
           accounts apart. Other players see it only if you play in a room with them, where it is offered as your name
           there. With an account, each move you play from then on is sent to this site's server, to help train the
           coach (moves from before are never sent); your game is saved as you play, so you can pick it up on another
-          device; and a summary of each game you finish or leave makes up <em>Your games</em>. Everything is kept under
+          device; and a summary of each game you finish or leave makes up <em>Your games</em>, each of which you can
+          look back over move by move, with what the model made of every one. Everything is kept under
           the account key, which makes it pseudonymous, not anonymous: anyone holding the key can read it. A kept move
           holds:</p>
         <ul>
@@ -234,7 +235,8 @@ Node page() {
           record of it, with each player's name, place, score and moves, which the players who had accounts can see
           for as long as games are kept. Deleting your account takes your name and your moves out of that record;
           the others still see that someone played, with a place and a score. Matches against the AI are listed in
-          <em>Your games</em> too.</p>
+          <em>Your games</em> too, with the AI's moves. Looking back over a room's match shows every player's moves
+          and what the model makes of them, to those who played in it.</p>
       </section>
 
       <section>
