@@ -2,7 +2,7 @@
   "imports": {
     "tensor": { "git": "https://github.com/voltrevo/wac.git", "ref": "c0f50a1f8d6baa6af641b0022f25fc1c2f4eab47", "subdir": "./projects/tensor", "commit": "c0f50a1f8d6baa6af641b0022f25fc1c2f4eab47" },
     "wac": { "git": "https://github.com/voltrevo/wac.git", "ref": "aaef775ca2d1d93f1706c520454cfadd0bf9d382", "commit": "aaef775ca2d1d93f1706c520454cfadd0bf9d382" },
-    "web": { "git": "https://github.com/voltrevo/wac.git", "ref": "472f2846eb0ee0c2742b4872df03fd97842a044e", "subdir": "./projects/web", "commit": "472f2846eb0ee0c2742b4872df03fd97842a044e" },
-    "webbuild": { "git": "https://github.com/voltrevo/wac.git", "ref": "472f2846eb0ee0c2742b4872df03fd97842a044e", "subdir": "./projects/web/tools", "commit": "472f2846eb0ee0c2742b4872df03fd97842a044e" }
+    "web": { "git": "https://github.com/voltrevo/wac.git", "ref": "5676e9380670b6c739965593e18c66b3e78af013", "subdir": "./projects/web", "commit": "5676e9380670b6c739965593e18c66b3e78af013" },
+    "webbuild": { "git": "https://github.com/voltrevo/wac.git", "ref": "5676e9380670b6c739965593e18c66b3e78af013", "subdir": "./projects/web/tools", "commit": "5676e9380670b6c739965593e18c66b3e78af013" }
   }
 }
