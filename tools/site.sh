@@ -15,9 +15,13 @@ cp dist/site-play/index.html "$out/index.html"
 # The model's look ahead, for the judge and for a match's AI, runs in copies of the page started in workers of their
 # own (`modelWorker`), so it is built `--spawn modelWorker`.
 wac run --allow-read --allow-write tools/embed.wac models/dist5.weights web/dualweights.wac dualWeights
-wac run --allow-read --allow-write --allow-run tools/build.wac web/coach.wac dist/site-coach --title "turbostack coach" --grant read,write --spawn modelWorker
+wac run --allow-read --allow-write --allow-run tools/build.wac web/coach.wac dist/site-coach --title "TurboStack" --grant read,write --spawn modelWorker
 # Keep the coach self-contained, including the two Latin font subsets and their licences.
 {
+  cat web/app/head.html
+  printf '<script>'
+  cat web/app/install.js
+  echo '</script>'
   echo '<style>'
   for font in BarlowCondensed SpaceGrotesk; do
     case "$font" in BarlowCondensed) family=RallyDisplay ;; SpaceGrotesk) family=RallyText ;; esac
@@ -29,8 +33,15 @@ wac run --allow-read --allow-write --allow-run tools/build.wac web/coach.wac dis
     echo '*/'
   done
   echo '</style>'
-} > dist/site-coach/fonts.html
-sed '/<head>/r dist/site-coach/fonts.html' dist/site-coach/index.html > "$out/coach.html"
+} > dist/site-coach/head.html
+cp web/app/manifest.webmanifest web/app/stack-*.png "$out/"
+# Insert after the generated CSP. Authorise the exact inline helper, never arbitrary scripts.
+openssl dgst -sha256 -binary web/app/install.js > dist/site-coach/install.sha256
+hash=$(base64 < dist/site-coach/install.sha256)
+sed -e "/Content-Security-Policy/s|script-src |manifest-src 'self'; script-src 'sha256-$hash' |" \
+    -e "/Content-Security-Policy/s|img-src data:|img-src 'self' data:|" \
+    -e 's/interactive-widget=resizes-content/interactive-widget=resizes-content, viewport-fit=cover/' \
+    -e '/<title>/r dist/site-coach/head.html' dist/site-coach/index.html > "$out/coach.html"
 # A room's match for a television: it only watches, so it carries no model and is granted nothing.
 wac run --allow-read --allow-write --allow-run tools/build.wac web/watch.wac dist/site-watch --title "turbostack · watching a room"
 cp dist/site-watch/index.html "$out/watch.html"

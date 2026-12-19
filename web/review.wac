@@ -300,7 +300,7 @@ export async i32 reviewMain(Page page, string style, string where) {
   Element top = main.append("nav");
   top.attr("class", "top");
   Element back = top.append("a");
-  back.attr("href", "./");
+  back.attr("href", "./coach.html");
   back.text("← Back to the coach");
   Element title = main.append("h1");
   title.text("Loading the game…");

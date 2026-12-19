@@ -15,7 +15,7 @@ sh tools/site.sh
 out=dist/coach
 rm -rf "$out"
 mkdir -p "$out/bin"
-cp dist/site/coach.html dist/site/about.html dist/site/watch.html "$out/"
+cp dist/site/coach.html dist/site/about.html dist/site/watch.html dist/site/manifest.webmanifest dist/site/stack-*.png "$out/"
 cp "$wac_bin" "$out/bin/wac"
 wac update >/dev/null
 node "$wac_bin" app --allow-read --allow-write --allow-net --allow-env server/coach.wac -o "$out/coach-server"

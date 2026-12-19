@@ -507,7 +507,7 @@ f64 lostPer(string row) {
  * The address of a game looked back over (`web/review.wac`): this page's, with a query, so that following it loads the
  * page afresh rather than only changing its fragment.
  */
-string reviewLink(string game) { return "./?review#review-" + game; }
+string reviewLink(string game) { return "./coach.html?review#review-" + game; }
 
 /** A whole number too large for `i32`, a time in milliseconds, as its digits. */
 string whole64(f64 v) { return "\{v.round() as~ i64}"; }
@@ -780,7 +780,7 @@ static string STYLE = """
   .account .buttons button { min-height: 36px; font-weight: 500; }
   .account .danger { color: var(--awful); }
   .account .linkcode { font: 700 1.3rem ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; color: var(--text); user-select: all; }
-  .history a, .over a, .settings a { color: var(--accent); }
+  .history a, .over a { color: var(--accent); }
   .history .game b { font: 700 24px RallyDisplay, sans-serif; }
   .history .game { padding: 9px 0; border-top: 1px solid var(--rule); font-variant-numeric: tabular-nums; }
   .history .game:first-child { border-top: none; }
@@ -817,7 +817,7 @@ static string STYLE = """
     font: bold 12px/1.35 ui-monospace, monospace; letter-spacing: .06em; text-transform: uppercase; }
   .actions, .settings { display: flex; align-items: center; justify-content: center; gap: 10px; }
   .settings { padding: 10px; margin: 0 auto 16px; flex-wrap: wrap; }
-  .settings.hidden, .choices button.hidden, .introbuttons:has(> .hidden:only-child) { display: none; }
+  .choices button.hidden, html:not(.installable) .welcome .introbuttons:has(> .hidden) { display: none; }
   .actions { width: min(100%, 320px); }
   .actions button { flex: 1; padding: 0 10px; }
   .actions button:first-of-type { border-color: #be7861; color: var(--accent); }
@@ -867,6 +867,92 @@ static string STYLE = """
     .hero h2 { font-size: 52px; }
     .choices { grid-column: 2; grid-row: 1 / span 4; margin: 0; }
     .welcome > p, .welcome .introbuttons { grid-column: 1; margin: 0; }
+  }
+  /* Keep navigation outside the scrolling views. The board stays mounted across tab changes. */
+  .shell {
+    --bottom: env(safe-area-inset-bottom, 0px);
+    height: 100vh; height: 100dvh;
+    display: flex; flex-direction: column;
+    padding: max(4px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  }
+  .shell nav.top { flex: none; min-height: 49px; margin: 0; padding-bottom: 4px; }
+  .shell .layout, .preferences { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 2px; }
+  .shell .layout { align-items: start; }
+  .shell .boardcol { gap: 7px; }
+  .shell .piece { font-size: 12px; }
+  .shell .warning { color: var(--awful); }
+  .shell .quick { font-size: 14px; min-height: 20px; }
+  .shell .actions { order: 3; margin: 1px 0 5px; }
+  .shell .draghint { width: max-content; max-width: 94%; white-space: normal; text-align: center; border-radius: 16px; }
+  .shell .boardwrap { background: #242d33; }
+  .shell .boardwrap.paused ~ .piece { visibility: hidden; }
+  .shell .hud, .shell .match { min-height: 62px; padding: 6px 14px; }
+  .shell canvas.board { height: clamp(240px, min(100dvh - 336px - var(--bottom) - env(safe-area-inset-top), 160vw - 76px), 552px); }
+  .shell .panel { min-width: 0; gap: 14px; }
+  .shell .panel .card, .preferences .card { padding: 16px; }
+  .preferences { width: min(100%, 30rem); margin: 0 auto; }
+  .preferences > * { margin: 0 0 16px; }
+  .preferences h1, .coach-title { font: italic 700 36px/1.1 RallyDisplay, sans-serif; }
+  .settings button { flex: 1; white-space: nowrap; }
+  .preferences > a { display: block; color: var(--accent); padding: 10px 0; }
+  .preferences .newgame { width: 100%; }
+  .install-app { display: none; }
+  .installable .install-app { display: block; margin-top: 12px; width: 100%; }
+  .installable .install-help, .installed .install-card, .installed .install-app { display: none; }
+  .welcome .install-app { margin: 0; }
+  .tabs .live[aria-pressed=false]::after { content: "LIVE"; margin-left: -3px; font: bold 10px monospace; color: var(--accent); }
+  @media (display-mode: standalone), (display-mode: fullscreen) { .install-card { display: none; } }
+  .shell:not(.options) .preferences, .options .layout,
+  .shell:not(.playing) nav.top > :not(a) { display: none; }
+  .tabs { flex: none; display: flex; gap: 4px; border-top: 1px solid var(--rule);
+          padding: 6px 0 calc(6px + var(--bottom)); }
+  .tabs button { flex: 1; background: transparent; border: none; border-radius: 12px; color: var(--muted);
+                 display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; padding: 0 6px; }
+  .tabs button[aria-pressed=true] { background: #242d33; color: #faf3df; box-shadow: inset 0 -3px #e6a23f; }
+  .tabs button::before { content: ""; display: block; width: 16px; height: 16px; background: currentColor; }
+  .tabs button:first-child::before { clip-path: polygon(18% 0, 100% 50%, 18% 100%); }
+  .tabs button:nth-child(2)::before { clip-path: polygon(0 100%,0 60%,24% 60%,24% 100%,38% 100%,38% 30%,62% 30%,62% 100%,76% 100%,76% 0,100% 0,100% 100%); }
+  .tabs button:last-child::before { background: linear-gradient(currentColor,currentColor) 0 3px / 100% 2px,
+    linear-gradient(currentColor,currentColor) 0 11px / 100% 2px, radial-gradient(circle at 4px 4px,currentColor 3px,transparent 3px),
+    radial-gradient(circle at 12px 12px,currentColor 3px,transparent 3px); background-repeat: no-repeat; }
+  .shell.coaching .layout { grid-template-columns: minmax(0, 1fr); }
+  .coaching .boardcol, .playing .coach-title { display: none; }
+  @media (max-width: 759px) {
+    .playing .panel, .boardcol .help { display: none; }
+    .playing .layout { align-content: center; align-content: safe center; }
+    .shell .boardcol { min-height: 0; }
+    .shell .boardwrap.ended { margin: 18px 0; }
+  }
+  @media (max-height: 670px) {
+    .shell .boardcol { gap: 4px; }
+    .shell .piece { display: none; }
+    .shell .piece.warning { display: block; }
+    .shell canvas.board { height: clamp(205px, min(100dvh - 286px - var(--bottom), 160vw - 76px), 370px); }
+    .shell .boardcol .help { display: none; }
+    .shell .boardwrap.ended canvas.board { min-height: 330px; }
+  }
+  @media (orientation: landscape) and (max-height: 520px) {
+    .playing .layout { display: block; overflow: auto; padding: 8px; }
+    .playing .panel { display: none; }
+    .playing .boardcol {
+      display: grid; grid-template-columns: auto minmax(200px, 340px); grid-template-rows: auto auto auto auto;
+      justify-content: center; align-content: center; column-gap: 24px;
+      max-height: none; width: 100%; padding: 0; overflow: visible;
+    }
+    .playing .boardwrap { grid-column: 1; grid-row: 1 / 5; margin: 0; }
+    .playing .boardcol canvas.board { height: max(200px, 100dvh - 148px - var(--bottom)); }
+    .playing .actions, .playing .piece, .playing .quick, .playing .hud, .playing .match { grid-column: 2; }
+    .playing .actions { justify-self: center; }
+    .playing .actions .placecue { display: none; }
+    .playing .boardwrap.ended canvas.board { height: 388px; }
+    .playing .boardwrap.ended ~ .quick { display: none; }
+  }
+  @media (min-width: 760px) {
+    .shell .tabs { align-self: center; width: 24rem; }
+    .playing .layout { grid-template-columns: 360px minmax(0, 24rem); gap: 20px; overflow: hidden; grid-template-rows: minmax(0,1fr); }
+    .playing .panel, .playing .boardcol { max-height: 100%; overflow: auto; padding: 0 8px 10px; }
+    .playing .boardcol > * { flex-shrink: 0; }
+    .shell.coaching .panel { max-width: 34rem; }
   }
 """;
 
@@ -1013,7 +1099,7 @@ export async i32 main(Page page) {
   // A finished game to look back over is another screen altogether (`web/review.wac`), under this page's address.
   string asked = page.location();
   if (asked.len() > 7 && asked.slice(0, 7) == "review-") { return await reviewMain(page, STYLE, asked.slice(7, asked.len())); }
-  page.title("turbostack coach");
+  page.title("TurboStack");
   Element root = page.root();
   root.append("style").text(STYLE);
   // Keys reach the focused element, so the whole page is one focusable element, focused from the start and again by
@@ -1022,6 +1108,7 @@ export async i32 main(Page page) {
   app.attr("class", "app");
   app.attr("tabindex", "-1");
   Element main = app.append("main");
+  main.attr("class", "shell playing");
   Element top = main.append("nav");
   top.attr("class", "top");
   // `tools/site.sh` writes the about page beside this one.
@@ -1056,11 +1143,11 @@ export async i32 main(Page page) {
     // Short, so both menus fit a phone's top bar; the menu itself is labelled Level.
     option.text("L\{level}");
   }
-  Element menuButton = top.append("button");
-  menuButton.text("☰");
-  menuButton.attr("aria-label", "Game menu");
-  Element menu = main.append("div");
-  menu.attr("class", "settings hidden");
+  Element preferences = main.append("div");
+  preferences.attr("class", "preferences");
+  preferences.append("h1").text("Settings");
+  Element menu = preferences.append("div");
+  menu.attr("class", "settings");
   Element soundButton = menu.append("button");
   soundButton.append("span").text("Sound");
   Element soundState = soundButton.append("span");
@@ -1081,7 +1168,15 @@ export async i32 main(Page page) {
   Element regionsBox = regionsLabel.append("input");
   regionsBox.attr("type", "checkbox");
   regionsLabel.appendText(" Show aim regions");
-  showLink(menu, "about.html", "About");
+  Element install = preferences.append("section");
+  install.attr("class", "card install-card");
+  install.append("h2").text("Install TurboStack");
+  Element installHelp = install.append("p");
+  installHelp.attr("class", "note install-help");
+  installHelp.text("Open the browser menu and choose Install app or Add to Home screen. On iPhone, use Share in Safari.");
+  Element installButton = install.append("button");
+  installButton.attr("class", "primary install-app");
+  installButton.text("Install app");
   Element layout = main.append("div");
   layout.attr("class", "layout");
 
@@ -1185,6 +1280,9 @@ export async i32 main(Page page) {
 
   Element panel = layout.append("div");
   panel.attr("class", "panel");
+  Element coachTitle = panel.append("h1");
+  coachTitle.attr("class", "coach-title");
+  coachTitle.text("Coach");
   // A room: the others in it, each with their board, best first.
   Element roomCard = panel.append("section");
   roomCard.attr("class", "card hidden");
@@ -1256,7 +1354,7 @@ export async i32 main(Page page) {
   historyMatch.attr("class", "note hidden");
 
   // The account, shown once the coach's own server answers.
-  Element accountCard = panel.append("section");
+  Element accountCard = preferences.append("section");
   accountCard.attr("class", "card account hidden");
   accountCard.append("h2").text("Account");
   Element accountNote = accountCard.append("p");
@@ -1313,8 +1411,8 @@ export async i32 main(Page page) {
   codeLine.attr("class", "note");
   codeLine.text("On a device signed in to your account, choose Link another device for a code, then enter it here.");
 
-  Element saveRow = panel.append("div");
-  saveRow.attr("class", "saverow");
+  Element saveRow = preferences.append("div");
+  saveRow.attr("class", "card saverow");
   Element saveLine = saveRow.append("p");
   saveLine.attr("class", "help");
   Element exportButton = saveRow.append("button");
@@ -1357,6 +1455,9 @@ export async i32 main(Page page) {
   Element introAccount = introButtons.append("button");
   introAccount.attr("class", "hidden");
   introAccount.text("Play with an account");
+  Element introInstall = introButtons.append("button");
+  introInstall.attr("class", "install-app");
+  introInstall.text("Install TurboStack");
   Element introAbout = introCard.append("p");
   introAbout.attr("class", "aboutline");
   showLink(introAbout, "about.html", "About this project →");
@@ -1438,13 +1539,26 @@ export async i32 main(Page page) {
   cycleButton.attr("title", "Step through nearby placements");
   Element hintButton = inner.append("button");
   hintButton.text("Hint");
-  Element pauseButton = top.insert("button", menuButton);
+  Element pauseButton = top.append("button");
   pauseButton.attr("aria-label", "Pause");
   Element pauseIcon = pauseButton.append("span");
   pauseIcon.attr("class", "narrow");
   Element pauseWord = pauseButton.append("span");
   pauseWord.attr("class", "wide");
-  Element newButton = menu.append("button");
+  Element newButton = preferences.insert("button", menu);
+  newButton.attr("class", "newgame");
+  showLink(preferences, "about.html", "About TurboStack →");
+  Element tabs = main.append("nav");
+  tabs.attr("class", "tabs");
+  tabs.attr("aria-label", "Game views");
+  string[] views = ["playing", "coaching", "options"];
+  string[] names = ["Play", "Coach", "Settings"];
+  Element[] buttons = Element[].filled(3, tabs);
+  for (i32 x = 0; x < views.len(); x++) {
+    buttons[x] = tabs.append("button");
+    buttons[x].text(names[x]);
+    buttons[x].attr("aria-pressed", x == 0 ? "true" : "false");
+  }
   newButton.text("New game");
 
   // What the handlers ask for, which the loop below carries out.
@@ -1717,11 +1831,31 @@ export async i32 main(Page page) {
     ticked = true;
     dirty = true;
   });
+  // Leaving play pauses the local clock. Return paused so a timed move never starts unexpectedly.
+  // Network rooms keep running under the referee and cannot be paused.
+  i32 view = 0;
+  fn<void(i32)> showView = (i32 next) => {
+    if (view == next) { return; }
+    if (view == 0 && !roomOn && !paused && (aiLevel >= 0 || timerOn)) { pauseAsked = true; }
+    buttons[view].attr("aria-pressed", "false");
+    view = next;
+    buttons[view].attr("aria-pressed", "true");
+    main.attr("class", "shell " + views[view]);
+    dirty = true;
+  };
+  for (i32 x = 0; x < buttons.len(); x++) {
+    i32 targetView = x;
+    buttons[x].on("click", Listen.none(), (ElementEvent e) => { showView(targetView); });
+  }
   app.on("keydown", Listen.none(), (ElementEvent e) => {
     touched = true;
     page.resumeAudio();
     // Typing a code or a nickname is not playing.
     if (e.target.tag == "input") { return; }
+    if (view != 0) {
+      if (e.value == "Escape") { showView(0); }
+      return;
+    }
     if (e.value == "Shift") { if (!paused) { cycle++; ticked = true; dirty = true; } }
     else if (e.value == "h" || e.value == "H") { if (aiLevel < 0 && !roomOn) { hint = !hint; dirty = true; } }
     else if (e.value == "m" || e.value == "M") { musicOn = !musicOn; audioChanged = true; }
@@ -1731,13 +1865,6 @@ export async i32 main(Page page) {
   app.on("pointerdown", Listen.none(), (ElementEvent e) => {
     touched = true;
     page.resumeAudio();
-  });
-  bool menuOpen = false;
-  menuButton.attr("aria-expanded", "false");
-  menuButton.on("click", Listen.none(), (ElementEvent e) => {
-    menuOpen = !menuOpen;
-    menu.attr("class", menuOpen ? "settings" : "settings hidden");
-    menuButton.attr("aria-expanded", menuOpen ? "true" : "false");
   });
   cycleButton.on("click", Listen.none(), (ElementEvent e) => { if (!paused) { cycle++; ticked = true; dirty = true; } });
   soundButton.on("click", Listen.none(), (ElementEvent e) => { soundOn = !soundOn; audioChanged = true; });
@@ -1759,9 +1886,7 @@ export async i32 main(Page page) {
   });
   newButton.on("click", Listen.none(), (ElementEvent e) => {
     newAsked = true;
-    menuOpen = false;
-    menu.attr("class", "settings hidden");
-    menuButton.attr("aria-expanded", "false");
+    showView(0);
   });
   endNew.on("click", Listen.none(), (ElementEvent e) => { endAsked = true; });
   suggestUse.on("click", Listen.none(), (ElementEvent e) => { suggestAsked = "apply"; });
@@ -2482,6 +2607,7 @@ export async i32 main(Page page) {
     lastFrame = now;
     if (timerChanged) {
       timerChanged = false;
+      buttons[0].attr("class", roomOn ? "live" : "");
       newButton.text(roomOn ? "Leave room" : "New game");
       modePick.prop("value", roomOn ? "room" : (aiLevel >= 0 ? "vs" : (timerOn ? "timer" : "practice")));
       modePick.attr("class", roomOn || aiLevel >= 0 || timerOn ? "on" : "");
@@ -3419,6 +3545,7 @@ export async i32 main(Page page) {
       } else {
         aimLayer.attr("class", "aimlayer hidden");
       }
+      pieceLine.attr("class", ending ? "piece warning" : "piece");
       if (over) {
         pieceLine.text("");
       } else if (k >= 0) {

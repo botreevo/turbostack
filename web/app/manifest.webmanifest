@@ -1,0 +1,15 @@
+{
+  "id": "./coach.html",
+  "name": "TurboStack",
+  "short_name": "TurboStack",
+  "start_url": "./coach.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ede4cd",
+  "theme_color": "#ede4cd",
+  "icons": [
+    { "src": "stack-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "stack-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "stack-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
