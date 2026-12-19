@@ -1,0 +1,31 @@
+import { Check } from "./check.wac";
+import { Drag } from "../web/drag.wac";
+
+export string test_takeoff() {
+  Check t = Check.create();
+  Drag d = Drag.begin(0.0);
+  t.ok(d.advance(0.09, 0.09, 5.0) == 0.0, "dead zone");
+  t.ok(d.advance(0.09, 0.0, 10.0) == 0.0, "jitter does not accumulate");
+  f64 moved = d.advance(1.1, 1.1, 50.0);
+  t.ok(moved > 0.999 && moved < 1.001, "first cell fades in");
+  t.ok(d.advance(1.1, 0.0, 90.0) > 2.19, "returning to the origin does not restart the fade");
+  d.advance(0.0, 0.0, 500.0);
+  t.ok(d.advance(0.04, 0.04, 540.0) > 0.019, "fine correction after stopping");
+  return t.report();
+}
+
+export string test_acceleration() {
+  Check t = Check.create();
+  Drag slow = Drag.begin(0.0);
+  Drag fast = Drag.begin(0.0);
+  Drag mid = Drag.begin(0.0);
+  Drag split = Drag.begin(0.0);
+  t.ok(slow.advance(2.6, 2.6, 2600.0) == 1.0, "half speed");
+  t.ok(fast.advance(2.6, 2.6, 100.0) == 4.0, "double speed");
+  f64 once = mid.advance(2.6, 2.6, 260.0);
+  t.ok(once > 2.499 && once < 2.501, "midpoint");
+  f64 many = 0.0;
+  for (i32 k = 1; k <= 26; k++) { many += split.advance(0.1, (k as f64) / 10.0, (k as f64) * 10.0); }
+  t.ok(many - once < 0.0001 && once - many < 0.0001, "consistent across sample rates");
+  return t.report();
+}
