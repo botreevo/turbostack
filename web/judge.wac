@@ -66,11 +66,19 @@ export i32[] topOf(f32[] v, i32 k) {
 
 /** The best placement by what the judge knows: looking ahead where it has, greedy where it has not. */
 export i32 bestOf(f32[] q, f32[] la) {
+  return bestIncluding(q, la, -1, NONE);
+}
+
+// Substitute the current preview only. Previously hovered candidates must not affect the grade.
+export i32 bestIncluding(f32[] q, f32[] la, i32 candidate, f32 value) {
   i32 best = 0;
-  for (i32 k = 1; k < q.len(); k++) {
-    f32 vk = la[k] > NONE ? la[k] : q[k];
-    f32 vb = la[best] > NONE ? la[best] : q[best];
-    if (vk > vb) { best = k; }
+  f32 highest = NONE;
+  for (i32 k = 0; k < q.len(); k++) {
+    f32 v = k == candidate ? value : (la[k] > NONE ? la[k] : q[k]);
+    if (v > highest) {
+      best = k;
+      highest = v;
+    }
   }
   return best;
 }

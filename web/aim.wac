@@ -1,0 +1,28 @@
+import { Placement } from "../src/board.wac";
+
+// Board.placements enumerates grids clockwise, grouping each distinct orientation
+// exactly once. Skip unavailable orientations and repeated grids (I, S, Z, O).
+export i32 nextGrid(Placement[] ps, i32 current) {
+  for (i32 offset = 1; offset < ps.len(); offset++) {
+    i32 grid = ps[(current + offset) % ps.len()].grid;
+    if (grid != ps[current].grid) { return grid; }
+  }
+  return ps[current].grid;
+}
+
+// Zero means automatic orientation. The same test drives the Dev region map.
+export i32 closest(Placement[] ps, f64[] points, i32 grid, f64 i, f64 j) {
+  i32 best = -1;
+  f64 near = 0.0;
+  for (i32 k = 0; k < ps.len(); k++) {
+    if (grid != 0 && ps[k].grid != grid) { continue; }
+    f64 di = points[2 * k] - i;
+    f64 dj = points[2 * k + 1] - j;
+    f64 d = di * di + dj * dj;
+    if (best < 0 || d < near) {
+      near = d;
+      best = k;
+    }
+  }
+  return best;
+}

@@ -1,8 +1,7 @@
 // A finished game, looked back over: every move stepped through or played back, with what the model made of each,
 // the moves that cost the most, and in a match the other boards as they stood at the same moment.
 //
-// It is the coach's page under another address (`web/coach.wac` hands over to `reviewMain` when the address starts
-// `review-`), so it is the same file, the same model and the same account:
+// Opened inside the coach. Direct links can also name a saved game or a match.
 //
 // - `#review-g-<start>-<seed>`: a game played alone or against the AI. Its moves are the lines kept as it was played —
 //   the position, the placement, and the model's value of every placement — asked of the server
@@ -73,7 +72,7 @@ static string STYLE = """
   .review h1 { font: italic 700 34px/1.1 RallyDisplay, sans-serif; margin: 6px 4px 0; }
   .review .sub { margin: 2px 4px 12px; color: var(--muted); }
   .review nav.top { justify-content: flex-start; min-height: 44px; }
-  .review nav.top a { color: var(--accent); }
+  .review nav.top button { color: var(--accent); }
   .sides { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
   .review .hidden { display: none; }
   .sides button { display: flex; flex-direction: column; align-items: flex-start; min-height: 0; padding: 6px 12px; font-weight: 500;
@@ -292,16 +291,23 @@ Element stat(Element parent, string label) {
 export async i32 reviewMain(Page page, string style, string where) {
   page.title("turbostack coach · a game looked back over");
   Element root = page.root();
-  root.append("style").text(style + STYLE);
+  Element sheet = root.append("style");
+  sheet.text(style + STYLE);
   Element app = root.append("div");
   app.attr("class", "app review");
   app.attr("tabindex", "-1");
   Element main = app.append("main");
   Element top = main.append("nav");
   top.attr("class", "top");
-  Element back = top.append("a");
-  back.attr("href", "./coach.html");
-  back.text("← Back to the coach");
+  bool closed = false;
+  Element back = top.append("button");
+  back.text("← Back");
+  back.on("click", Listen.none(), (ElementEvent e) => { closed = true; });
+  fn<void()> finish = () => {
+    app.remove();
+    sheet.remove();
+    page.title("TurboStack");
+  };
   Element title = main.append("h1");
   title.text("Loading the game…");
   Element sub = main.append("p");
@@ -419,6 +425,7 @@ export async i32 reviewMain(Page page, string style, string where) {
   slider.on("input", Listen.none(), (ElementEvent e) => { jump = parseInt(e.value) - 1; });
   speedPick.on("input", Listen.none(), (ElementEvent e) => { speed = parseInt(e.value); });
   app.on("keydown", Listen.keys("ArrowLeft ArrowRight Home End"), (ElementEvent e) => {
+    if (e.value == "Escape") { closed = true; }
     if (e.target.tag == "select") { return; }
     if (e.value == "ArrowLeft") { stepBy = -1; }
     else if (e.value == "ArrowRight") { stepBy = 1; }
@@ -491,7 +498,7 @@ export async i32 reviewMain(Page page, string style, string where) {
         }
       } else {
         string how = textIn(solo, "how");
-        title.text(timed ? "A timed game at level \{whole(numberIn(first, "level"))}" : "A practice game");
+        title.text(timed ? "A timed game at level \{whole(numberIn(first, "level"))}" : "Free play");
         sub.text("\{thousands(mine.score)} points · \{mine.cleared} lines · \{mine.steps.len()} pieces"
                  + (how == "cleared" ? " · cleared all 130 lines" : (how == "topped" ? " · topped out" : (how == "timeout" ? " · ran out of time" : (how == "unfinished" ? " · left unfinished" : ""))))
                  + when);
@@ -539,7 +546,9 @@ export async i32 reviewMain(Page page, string style, string where) {
   if (sides.len() == 0 || said.len() > 0) {
     title.text("Nothing to look back over");
     gone.text(said);
-    while (true) { await page.nextFrame(); }
+    while (!closed) { await page.nextFrame(); }
+    finish();
+    return 0;
   }
   layout.attr("class", "rlayout");
 
@@ -604,6 +613,7 @@ export async i32 reviewMain(Page page, string style, string where) {
   Element[] bars = Element[]();
 
   while (true) {
+    if (closed) { finish(); return 0; }
     f64 now = page.now();
     if (sideAsked >= 0) {
       // Another side, at the same moment of the match.
