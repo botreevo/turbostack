@@ -70,9 +70,10 @@ struct Side {
 }
 
 static string STYLE = """
-  .review h1 { margin: 6px 4px 0; }
+  .review h1 { font: italic 700 34px/1.1 RallyDisplay, sans-serif; margin: 6px 4px 0; }
   .review .sub { margin: 2px 4px 12px; color: var(--muted); }
-  .review nav.top { justify-content: flex-start; }
+  .review nav.top { justify-content: flex-start; min-height: 44px; }
+  .review nav.top a { color: var(--accent); }
   .sides { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
   .review .hidden { display: none; }
   .sides button { display: flex; flex-direction: column; align-items: flex-start; min-height: 0; padding: 6px 12px; font-weight: 500;
@@ -86,8 +87,8 @@ static string STYLE = """
   .transport button { min-height: 40px; min-width: 44px; padding: 0 10px; }
   .transport button.play { min-width: 84px; }
   .transport select { font: inherit; border-radius: 12px; border: 1px solid var(--rule); background: var(--card); color: var(--text); padding: 0 6px; }
-  .rboard input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
-  .rboard .where { margin: 0; color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; }
+  .rboard input[type=range] { order: -1; width: 100%; accent-color: var(--accent); margin: 0; }
+  .rboard .where { order: -1; padding: 9px 14px; background: var(--card); border-radius: 10px; width: 100%; text-align: center; margin: 0; color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; }
   .strip { display: flex; align-items: flex-end; height: 56px; gap: 0; margin: 8px 0; border-bottom: 1px solid var(--rule); cursor: pointer; }
   .strip i { flex: 1 1 0; min-width: 0; background: var(--rule); min-height: 2px; }
   .strip i.great { background: var(--great); } .strip i.good { background: var(--good); } .strip i.meh { background: var(--meh); }
@@ -103,6 +104,11 @@ static string STYLE = """
   .others .score { color: var(--text); font-weight: 700; font-size: 1.05rem; }
   .racebox { overflow-x: auto; }
   .review .gone { margin: 30px 4px; color: var(--muted); }
+  @media (max-width: 390px) {
+    .transport { flex-wrap: wrap; }
+    .transport button, .transport button.play { min-width: 36px; padding: 0 7px; }
+    .rboard canvas { max-height: calc(160vw - 72px); }
+  }
   @media (min-width: 760px) {
     .rlayout { grid-template-columns: auto minmax(20rem, 26rem); justify-content: center; align-items: start; gap: 20px; }
     .rboard canvas { height: max(337px, min(calc(100svh - 330px), 606px)); }
@@ -317,7 +323,7 @@ export async i32 reviewMain(Page page, string style, string where) {
   Element transport = boardCol.append("div");
   transport.attr("class", "transport");
   Element firstButton = transport.append("button");
-  firstButton.text("⏮");
+  firstButton.text("|◀");
   firstButton.attr("aria-label", "First move");
   Element prevButton = transport.append("button");
   prevButton.text("◀");
@@ -329,7 +335,7 @@ export async i32 reviewMain(Page page, string style, string where) {
   nextButton.text("▶");
   nextButton.attr("aria-label", "Next move");
   Element lastButton = transport.append("button");
-  lastButton.text("⏭");
+  lastButton.text("▶|");
   lastButton.attr("aria-label", "Last move");
   Element speedPick = transport.append("select");
   speedPick.attr("aria-label", "Playback speed");

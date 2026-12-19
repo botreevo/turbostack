@@ -7,10 +7,10 @@
 //
 // **Choosing a placement.** The game is placements, not falling pieces, so there is no gravity and no clock: the ghost
 // is the legal placement whose cells' centre is nearest the pointer, and pointing under an overhang finds the tucks
-// there. Shift or the wheel steps through the next-nearest; a click or Space drops it. A finger moves the aim rather
+// there. Shift or the wheel steps through the next-nearest; a click drops it. A finger moves the aim rather
 // than being it: the aim starts at the bottom centre, a drag from anywhere on the board moves it by as much as the
 // finger moves, and it stays where it is left, from piece to piece, so the finger never hides the ghost; a tap anywhere
-// on the board (or the Drop button) places it. The aim is drawn as a point with a faint line to the ghost's centre, for
+// on the board places it. The aim is drawn as a point with a faint line to the ghost's centre, for
 // the mouse too.
 //
 // **The judge** is the dual network (`models/dist5.weights`, the strongest of its shape) looking one piece ahead: the
@@ -98,7 +98,7 @@ import { dualWeights } from "./dualweights.wac";
 import { GRADE_BOUNDS, NONE, bestOf, gradeClassFor, gradeFor, lookValue, topOf, unbase64 } from "./judge.wac";
 import { ago, numberIn, pushLines, textIn } from "./lines.wac";
 import { reviewMain } from "./review.wac";
-import { AIM_TOP, COLOURS, ENDING, ROWS, TOP_ROW, cellsOf, coloured, drawRace, ordinal, px, render, svgPart, thousands, whole } from "./draw.wac";
+import { AIM_TOP, ENDING, ROWS, TOP_ROW, badge, cellsOf, coloured, drawRace, ordinal, px, render, svgPart, thousands, whole } from "./draw.wac";
 import { COUNTING, DONE, HOLD_MS, LEAD_BONUS, LEAD_MS, LOBBY, NOTCHES, PLAYING, Rival, RoomView, UNHEARD, handicapShown, multiplierOf, nameOf } from "./room.wac";
 import { RATE, landing, tick, clearing, bell, droop, fall, win, music } from "./sounds.wac";
 
@@ -110,7 +110,7 @@ static i32 SMALL = 16;
 static f64 START_I = 19.5;
 static f64 START_J = 5.0;
 
-/** How many of the nearest placements Shift, the wheel and the Cycle button step through. */
+/** How many of the nearest placements Shift, the wheel and the Rotate button step through. */
 static i32 NEARBY = 5;
 /** The timer's lives, and the highest of the levels the timer and a match offer (every one from 0). */
 static i32 LIVES = 3;
@@ -168,7 +168,7 @@ struct Move {
   f64 ms;
   /**
    * How it was chosen, as the log's fields: whether the hint was showing (a hinted move is not all the player's own),
-   * the mouse or a finger, and which of the nearest it was (0 the nearest, more after Shift, the wheel or Next), so a
+   * the mouse or a finger, and which of the nearest it was (0 the nearest, more after Shift, the wheel or Rotate), so a
    * player model can tell what the interface did from what the player did.
    */
   string how;
@@ -595,23 +595,17 @@ Element stat(Element parent, string label) {
 }
 
 static string STYLE = """
-  :root { color-scheme: dark; --bg: #121316; --card: #1b1d22; --rule: #2c2f36; --text: #eceae4; --muted: #9a988f; --accent: #5aa2f0;
-          --great: #4cc38a; --good: #8fc95a; --meh: #e3b341; --bad: #e8893c; --awful: #e5534b; }
-  @media (prefers-color-scheme: light) {
-    :root { color-scheme: light; --bg: #f6f5f1; --card: #ffffff; --rule: #e2e0d9; --text: #1b1b1a; --muted: #6b6a65; --accent: #2a78d6;
-            --great: #1f9d63; --good: #5f9e2f; --meh: #b7860b; --bad: #c8641a; --awful: #c93c37; }
-  }
+  :root { color-scheme: light; --bg: #ede4cd; --card: #faf3df; --rule: #b2a891; --text: #242d33; --muted: #645e50; --accent: #b43920;
+          --great: #176759; --good: #456831; --meh: #805918; --bad: #a3461c; --awful: #ae2926; }
   * { box-sizing: border-box; }
   .app { outline: none; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 RallyText, system-ui, -apple-system, "Segoe UI", sans-serif;
          -webkit-text-size-adjust: 100%; }
-  main { max-width: 60rem; margin: 0 auto; padding: max(14px, env(safe-area-inset-top)) 12px calc(84px + env(safe-area-inset-bottom)); }
+  main { max-width: 60rem; margin: 0 auto; padding: max(6px, env(safe-area-inset-top)) 12px calc(28px + env(safe-area-inset-bottom)); }
   h1 { font-size: 1.3rem; margin: 2px 4px 2px; letter-spacing: -0.01em; }
-  .lede { color: var(--muted); margin: 0 4px 12px; font-size: .9rem; }
-  .layout { display: grid; grid-template-columns: 1fr; gap: 12px; justify-items: center; }
-  .boardcol { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; justify-items: center; }
   canvas { display: block; image-rendering: pixelated; border-radius: 6px; }
-  canvas.board { height: max(270px, min(calc(100svh - 190px), 505px)); width: auto; aspect-ratio: 10 / 16; touch-action: none; cursor: crosshair; }
+  canvas.board { height: min(max(240px, 100svh - 300px), 160vw - 72px, 505px); width: auto; aspect-ratio: 10 / 16; touch-action: none; cursor: crosshair; }
   /* The timer: a ring that drains beside the pointer, the board's edge draining around it, and the lives left. */
   .boardwrap { position: relative; }
   .boardwrap canvas.board { position: relative; z-index: 1; }
@@ -627,16 +621,12 @@ static string STYLE = """
   .draghint::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #e8ecf1;
                       margin-right: 8px; vertical-align: 1px; }
   @media (pointer: fine) { .draghint { display: none; } }
-  .timer { position: absolute; z-index: 2; top: 8px; right: 8px; pointer-events: none; }
   /* Banked time: a fainter band outside the ring and outside the board's edge, drained before them. */
   .bankframe { position: absolute; inset: -9px; border-radius: 13px; z-index: 0;
                clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 4px 4px, 4px calc(100% - 4px), calc(100% - 4px) calc(100% - 4px), calc(100% - 4px) 4px, 4px 4px); }
   .timebank { position: absolute; z-index: 2; width: 40px; height: 40px; margin: 7px 0 0 7px; border-radius: 50%; pointer-events: none;
               -webkit-mask: radial-gradient(circle, transparent 16px, #000 17px); mask: radial-gradient(circle, transparent 16px, #000 17px); }
   .timer.hidden, .timeframe.hidden, .timering.hidden, .bankframe.hidden, .timebank.hidden { display: none; }
-  .timer .lives { display: flex; gap: 3px; }
-  .timer .lives span { width: 10px; height: 10px; border-radius: 2px; background: #e8ecf1; }
-  .timer .lives span.gone { background: rgba(255, 255, 255, .16); }
   nav.top select { font: inherit; font-weight: 600; font-size: .85rem; height: 30px; border-radius: 12px; border: 1px solid var(--rule);
                    background: var(--card); color: var(--text); padding: 0 8px; cursor: pointer; }
   nav.top select.on { color: var(--accent); border-color: var(--accent); }
@@ -669,12 +659,11 @@ static string STYLE = """
   .empty { color: var(--muted); font-size: .88rem; margin: 0; }
   .help { color: var(--muted); font-size: .82rem; margin: 0; }
   .over { font-weight: 600; margin: 0; }
-  nav.top { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; align-items: center; margin: 4px 0 10px; }
-  nav.top a { margin-right: auto; display: inline-flex; align-items: center; min-height: 44px; box-sizing: border-box; padding: 0 14px; border-radius: 999px;
-              border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--card));
-              color: var(--accent); font-weight: 600; font-size: .85rem; text-decoration: none; white-space: nowrap; }
-  nav.top a:hover { background: var(--accent); color: #fff; }
-  nav.top button { height: 30px; font-size: .85rem; padding: 0 10px; white-space: nowrap; }
+  nav.top { display: flex; gap: 8px; align-items: center; margin: 0 0 14px; padding: 0 0 6px; border-bottom: 1px solid var(--rule); }
+  nav.top a { margin-right: auto; color: var(--text); text-decoration: none; }
+  .app:not(.review) nav.top a { font: italic 700 30px/1 RallyDisplay, sans-serif; letter-spacing: -1px; }
+  nav.top a i { color: var(--accent); }
+  nav.top button { padding: 0 10px; border: 0; background: transparent; }
   .hidden { display: none; }
   .dev { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin: -4px 0 10px; padding: 6px 12px; border-radius: 8px;
          border: 1px dashed var(--muted); font-size: .85rem; color: var(--muted); }
@@ -682,7 +671,7 @@ static string STYLE = """
   .dev label { display: inline-flex; align-items: center; gap: 4px; color: var(--text); cursor: pointer; }
   .dev.hidden { display: none; }
   .narrow { display: none; }
-  nav.top select.hidden, .bar button.hidden { display: none; }
+  nav.top select.hidden { display: none; }
   /* Paused: the board blurred past reading, and what would show a move hidden. */
   .boardwrap.paused canvas.board { filter: blur(14px); }
   .boardwrap.paused .aimlayer, .boardwrap.paused .timering, .boardwrap.paused .timebank, .boardwrap.paused .draghint { display: none; }
@@ -704,8 +693,11 @@ static string STYLE = """
   .boardwrap.ended canvas.board { filter: blur(14px); }
   .boardwrap.ended .aimlayer, .boardwrap.ended .timering, .boardwrap.ended .timebank, .boardwrap.ended .draghint { display: none; }
   .endcard { position: absolute; z-index: 4; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(280px, calc(100% - 16px));
-             background: rgba(20, 22, 28, .88); color: #e8ecf1; border-radius: 16px; padding: 14px; text-align: center;
+             background: #242d33; color: #faf3df; border-radius: 16px; padding: 14px; text-align: center;
              box-shadow: 0 12px 40px rgb(0 0 0 / .4); }
+  .endcard a { color: #ffe2a5; display: block; padding: 8px; margin-bottom: 6px; }
+  .endcard svg { max-width: 100%; }
+  .boardwrap.ended ~ .actions, .boardwrap.ended ~ .piece, .boardwrap.ended ~ .help { display: none; }
   .endcard.hidden { display: none; }
   .endcard h3 { margin: 0 0 2px; font-size: 1.35rem; }
   .endcard h3.great { color: #4cc38a; } .endcard h3.awful { color: #ef6b63; }
@@ -719,13 +711,11 @@ static string STYLE = """
   .endcard .levels.hidden, .endcard .levels button.hidden { display: none; }
   /* A match: the scores either side of the lead, a tug of war: a thin line from the middle towards whoever leads, and
      a ball at its end, at that player's score when the lead is a winning 20 s. */
-  .match { width: min(360px, calc(100vw - 24px)); font-variant-numeric: tabular-nums; }
+  .match { font-variant-numeric: tabular-nums; }
   .match.hidden { display: none; }
-  /* On a phone, where the board's height is the screen's, a match's board gives up the scores' height above it. */
-  @media (max-width: 759px) { .boardcol.vs canvas.board { height: max(270px, min(calc(100svh - 245px), 505px)); } }
   .match .scores { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: .9rem; }
   /* The scores a fixed width each, so the middle of the tug of war stays put as they grow. */
-  .match .scores > span { flex: 0 0 6.2em; white-space: nowrap; }
+  .match .scores > span { flex: 0 0 35%; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 700 20px/1.2 RallyDisplay, sans-serif; white-space: nowrap; }
   .match .scores > span:last-child { text-align: right; }
   .match .leadbar { flex: 1; height: 14px; position: relative; margin: 0 7px; }
   .match .leadbar .track { position: absolute; left: 0; right: 0; top: 6px; height: 2px; border-radius: 1px; background: rgba(127, 127, 127, .25); }
@@ -736,12 +726,11 @@ static string STYLE = """
   /* One line, always: it changes every frame, and a line that wrapped only some of the time moved the board. */
   .match .say { font-size: .85rem; color: var(--muted); height: 1.3em; line-height: 1.3em; text-align: center; margin-top: 2px;
                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  @media (max-width: 520px) { .wide { display: none; } .narrow { display: inline; } nav.top { gap: 6px; } nav.top button { padding: 0 8px; } nav.top select { padding: 0 2px 0 6px; } nav.top a { padding: 0 12px; } }
   .saverow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .saverow .help { flex: 1 1 100%; margin: 0; }
   .saverow .danger { color: var(--awful); }
-  .intro { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px;
-           background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(6px); }
+  .intro { position: fixed; inset: 0; z-index: 20; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 16px;
+           background: var(--bg); }
   .intro.hidden { display: none; }
   .introcard { max-width: 30rem; background: var(--card); border: 1px solid var(--rule); border-radius: 18px; padding: 22px 22px 16px;
                box-shadow: 0 20px 60px rgb(0 0 0 / .35); }
@@ -772,6 +761,7 @@ static string STYLE = """
   .roomwho { margin: 0 0 12px; border: 1px solid var(--rule); border-radius: 12px; padding: 4px 12px; }
   .roomwho div { padding: 6px 0; border-top: 1px solid var(--rule); color: var(--muted); font-size: .9rem; }
   .roomwho div:first-child { border-top: none; }
+  .roomwho canvas { width: 36px; border-radius: 0; }
   .roomwho div b { color: var(--text); font-size: 1rem; }
   .roomwho div.away { opacity: .55; }
   .roomwho div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
@@ -784,14 +774,15 @@ static string STYLE = """
   .roomsuggest p { margin: 0 0 8px; font-size: .9rem; }
   .roomsuggest .introbuttons { flex-wrap: wrap; }
   button.linklike { all: unset; color: var(--accent); cursor: pointer; text-decoration: underline; }
-  .bar button.hidden { display: none; }
   .account { display: flex; flex-direction: column; gap: 8px; }
   .account.hidden, .account .buttons.hidden, .account .note.hidden { display: none; }
   .account .buttons { display: flex; gap: 8px; flex-wrap: wrap; }
   .account .buttons button { min-height: 36px; font-weight: 500; }
   .account .danger { color: var(--awful); }
   .account .linkcode { font: 700 1.3rem ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; color: var(--text); user-select: all; }
-  .history .game { padding: 6px 0; border-top: 1px solid var(--rule); font-variant-numeric: tabular-nums; }
+  .history a, .over a, .settings a { color: var(--accent); }
+  .history .game b { font: 700 24px RallyDisplay, sans-serif; }
+  .history .game { padding: 9px 0; border-top: 1px solid var(--rule); font-variant-numeric: tabular-nums; }
   .history .game:first-child { border-top: none; }
   .history .game span { display: block; color: var(--muted); font-size: .85rem; }
   .historysummary { margin: 0 0 6px; color: var(--muted); font-size: .9rem; }
@@ -802,27 +793,80 @@ static string STYLE = """
   .coderow input { flex: 1 1 100%; min-height: 36px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--rule);
                    background: var(--bg); color: var(--text); font: .88rem ui-monospace, SFMono-Regular, Menlo, monospace; }
   .coderow button { min-height: 36px; font-weight: 500; }
-  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: color-mix(in srgb, var(--bg) 88%, transparent);
-         backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-top: 1px solid var(--rule);
-         padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
-  .bar .inner { max-width: 60rem; margin: 0 auto; display: flex; gap: 8px; align-items: center; }
-  .bar .grow { flex: 1; }
   button { font: inherit; font-weight: 600; min-height: 44px; border-radius: 12px; border: 1px solid var(--rule);
            background: var(--card); color: var(--text); padding: 0 14px; touch-action: manipulation; cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 84px; }
   button.on { color: var(--accent); border-color: var(--accent); }
   @media (pointer: coarse) { .help { display: none; } .saverow .help { display: block; } }
+  /* Rally: put the current piece and scores in the same visual column as the target. */
+  .boardcol { display: flex; flex-direction: column; align-items: center; width: min(100%, 360px); min-width: 0; gap: 10px; }
+  .boardwrap, .rboard > canvas { border-radius: 9px; box-shadow: 0 0 0 5px #3d4546, 0 0 0 7px #fff9e9; margin: 8px 0; }
+  .hud, .match, .card, .choices button, .settings { background: var(--card); border: 1px solid var(--rule);
+    border-radius: 14px; box-shadow: 0 3px #b5ad99; }
+  .hud, .match { width: 100%; min-height: 68px; padding: 8px 14px; }
+  .hud { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .hud dd { font: 700 30px/1 RallyDisplay, sans-serif; min-height: 30px; }
+  .hud canvas { width: 56px; height: 28px; border-radius: 0; }
+  .vs .hud, .hud:has(.timer:not(.hidden)) > div:nth-child(2) { display: none; }
+  .hud .current { order: 1; }
+  .timer .lives { display: flex; gap: 3px; min-height: 30px; align-items: center; }
+  .timer .lives span { color: var(--accent); font: bold 20px/1 sans-serif; }
+  .timer .lives span::before { content: "♥"; }
+  .timer .lives span.gone { color: #ad9f80; }
+  .card h2, dt, .actions button, .hero b, .settings button, nav.top select {
+    font: bold 12px/1.35 ui-monospace, monospace; letter-spacing: .06em; text-transform: uppercase; }
+  .actions, .settings { display: flex; align-items: center; justify-content: center; gap: 10px; }
+  .settings { padding: 10px; margin: 0 auto 16px; flex-wrap: wrap; }
+  .settings.hidden, .choices button.hidden, .introbuttons:has(> .hidden:only-child) { display: none; }
+  .actions { width: min(100%, 320px); }
+  .actions button { flex: 1; padding: 0 10px; }
+  .actions button:first-of-type { border-color: #be7861; color: var(--accent); }
+  .placecue { flex: 1.5; font-size: .85rem; color: var(--muted); }
+  .placecue::before { content: "Click to place"; }
+  @media (pointer: coarse) { .placecue::before { content: "Tap to place"; } }
+  .actions button, .transport button, button.primary { box-shadow: 0 3px #b5ad99; }
+  button.primary, .transport button.play { background: var(--accent); border-color: #a3321d; color: white; box-shadow: 0 3px #832a17; }
+  .actions button.on { background: #f3d9bd; }
+  button:active { transform: translateY(2px); box-shadow: none; }
+  .quick { order: 1; text-align: center; }
+  .piece { font-size: .8rem; text-align: center; }
+  .boardcol .help { order: 2; max-width: 22rem; text-align: center; }
+  .intro { overflow: auto; align-items: safe center; }
+  .introcard { min-width: 0; width: min(100%, 28rem); box-shadow: 0 4px #b5ad99; }
+  .welcome { background: transparent; padding: 0; box-shadow: none; border: none; }
+  .hero, .roomcard h2 { background: #242d33; color: #faf3df; border-radius: 16px; padding: 18px 20px 0; overflow: hidden; }
+  .hero b { color: #fec665; }
+  .hero h2, .roomcard h2, .endcard h3 { font: italic 700 38px/1.1 RallyDisplay, sans-serif; }
+  .hero h2 { margin: 6px 0; }
+  .hero p { color: #eee6d0; }
+  .hero::after, .roomcard h2::after, .endcard::after {
+    content: ""; display: block; height: 20px; margin: 15px -20px 0;
+    background: linear-gradient(#cc4327 38%, transparent 38% 47%, #f1ac39 47% 73%, transparent 73% 82%, #469896 82%); }
+  .endcard::after { margin: 14px 0 0; }
+  .choices { display: grid; gap: 12px; margin: 16px 0 18px; }
+  .choices button { display: flex; text-align: left; align-items: center; padding: 12px 16px; gap: 16px; }
+  .choices button::after { content: "›"; color: var(--accent); font-size: 24px; margin-left: auto; }
+  .choices canvas { width: 64px; border-radius: 0; }
+  .choices b { display: block; font: 700 26px/1.1 RallyDisplay, sans-serif; }
+  .choices small, .welcome > p { font-size: .88rem; color: var(--muted); }
+  .welcome .aboutline { background: var(--card); }
+  body:has(.intro:not(.hidden)) { overflow: hidden; }
   @media (max-width: 520px) {
-    .lede { display: none; }
-    h1 { font-size: 1.1rem; margin-bottom: 8px; }
-    .bar .inner { gap: 6px; }
-    button { padding: 0 12px; }
-    .bar button { padding: 0 10px; white-space: nowrap; }
+    .wide { display: none; } .narrow { display: inline; }
+    nav.top { gap: 5px; }
+    nav.top button { padding: 0 8px; }
+    nav.top select { padding: 0 2px; font-size: 11px; }
+    .choices button { gap: 10px; padding: 10px; }
   }
+  @media (max-width: 360px) { .app:not(.review) nav.top a { font-size: 22px; } nav.top button { padding: 0 5px; } }
   @media (min-width: 760px) {
-    .layout { grid-template-columns: auto minmax(20rem, 26rem); justify-content: center; align-items: start; gap: 20px; }
-    canvas.board { height: max(337px, min(calc(100svh - 300px), 606px)); }
-    h1 { font-size: 1.5rem; }
+    .layout { grid-template-columns: 360px minmax(20rem, 24rem); justify-content: center; align-items: start; gap: 32px; }
+    canvas.board { height: clamp(300px, 100svh - 335px, 560px); }
+    .welcome { width: min(100%, 740px); display: grid; grid-template-columns: 1fr 1fr; gap: 14px 28px; align-items: start; }
+    .hero { grid-column: 1; }
+    .hero h2 { font-size: 52px; }
+    .choices { grid-column: 2; grid-row: 1 / span 4; margin: 0; }
+    .welcome > p, .welcome .introbuttons { grid-column: 1; margin: 0; }
   }
 """;
 
@@ -983,15 +1027,9 @@ export async i32 main(Page page) {
   // `tools/site.sh` writes the about page beside this one.
   Element about = top.append("a");
   about.attr("href", "about.html");
-  // One span inside the flex link, so the spaces between its words are kept; " this project" goes on a phone.
-  Element aboutLabel = about.append("span");
-  aboutLabel.appendText("About");
-  Element aboutWide = aboutLabel.append("span");
-  aboutWide.attr("class", "wide");
-  aboutWide.text(" this project");
-  Element aboutArrow = aboutLabel.append("span");
-  aboutArrow.attr("class", "wide");
-  aboutArrow.text(" →");
+  about.attr("aria-label", "About TurboStack");
+  about.append("span").text("TURBO");
+  about.append("i").text("STACK");
   // How the game is played: untimed, timed at an NES level, or a match against the AI at one; and the level, for
   // either of the last two.
   Element modePick = top.append("select");
@@ -1018,15 +1056,19 @@ export async i32 main(Page page) {
     // Short, so both menus fit a phone's top bar; the menu itself is labelled Level.
     option.text("L\{level}");
   }
-  // "on" or "off" after each, dropped on a phone, where the button's look says which.
-  Element soundButton = top.append("button");
+  Element menuButton = top.append("button");
+  menuButton.text("☰");
+  menuButton.attr("aria-label", "Game menu");
+  Element menu = main.append("div");
+  menu.attr("class", "settings hidden");
+  Element soundButton = menu.append("button");
   soundButton.append("span").text("Sound");
   Element soundState = soundButton.append("span");
-  soundState.attr("class", "wide");
-  Element musicButton = top.append("button");
+  soundState.attr("class", "state");
+  Element musicButton = menu.append("button");
   musicButton.append("span").text("Music");
   Element musicState = musicButton.append("span");
-  musicState.attr("class", "wide");
+  musicState.attr("class", "state");
   // Options for trying things out, shown only with `?dev` in the address.
   Element devBox = main.append("div");
   devBox.attr("class", "dev hidden");
@@ -1039,15 +1081,21 @@ export async i32 main(Page page) {
   Element regionsBox = regionsLabel.append("input");
   regionsBox.attr("type", "checkbox");
   regionsLabel.appendText(" Show aim regions");
-  main.append("h1").text("Play, and see what the model thinks");
-  Element lede = main.append("p");
-  lede.attr("class", "lede");
-  lede.text("Every move is judged by the self-taught model looking one piece ahead: where yours ranks, the points it expects it to cost, and the move it would have made.");
+  showLink(menu, "about.html", "About");
   Element layout = main.append("div");
   layout.attr("class", "layout");
 
   Element boardCol = layout.append("div");
   boardCol.attr("class", "boardcol");
+  Element hud = boardCol.append("dl");
+  hud.attr("class", "hud");
+  Element hudScore = stat(hud, "Score");
+  Element hudLines = stat(hud, "Lines");
+  Element preview = hud.append("div");
+  preview.attr("class", "current");
+  preview.append("dt").text("Piece");
+  Element current = preview.append("dd").append("canvas");
+  i32 badgePiece = -2;
   Element boardWrap = boardCol.append("div");
   boardWrap.attr("class", "boardwrap");
   Element canvas = boardWrap.append("canvas");
@@ -1076,9 +1124,10 @@ export async i32 main(Page page) {
   timeRing.attr("class", "timering hidden");
   Element timeBank = boardWrap.append("div");
   timeBank.attr("class", "timebank hidden");
-  Element timerRow = boardWrap.append("div");
+  Element timerRow = hud.append("div");
   timerRow.attr("class", "timer hidden");
-  Element livesBox = timerRow.append("div");
+  timerRow.append("dt").text("Lives");
+  Element livesBox = timerRow.append("dd");
   livesBox.attr("class", "lives");
   Element[] livesShown = [livesBox.append("span"), livesBox.append("span"), livesBox.append("span")];
   Element pauseNote = boardWrap.append("div");
@@ -1100,6 +1149,7 @@ export async i32 main(Page page) {
   // A match's two scores over its time, drawn in pixels: wac-web writes only lower-case attributes, so no `viewBox`.
   Element endGraph = endCard.append("svg");
   endGraph.attr("class", "hidden");
+  Element endReview = endCard.append("div");
   Element endNew = endCard.append("button");
   endNew.attr("class", "primary");
   endNew.text("New game");
@@ -1131,7 +1181,7 @@ export async i32 main(Page page) {
   quick.attr("class", "quick");
   Element help = boardCol.append("p");
   help.attr("class", "help");
-  help.text("Point to choose · Shift or scroll: nearby options · click, Space or Enter: drop · H: hint · T: timer · P: pause · M: music");
+  help.text("Shift or scroll to rotate · Click to place · P to pause · M for music");
 
   Element panel = layout.append("div");
   panel.attr("class", "panel");
@@ -1273,22 +1323,36 @@ export async i32 main(Page page) {
   deleteButton.text("Delete my data");
   deleteButton.attr("class", "danger");
 
-  // The start screen, shown on every visit: it says what the coach is and where the moves go, and its Play is the
+  // The start screen says what the coach is and where the moves go. Selecting a mode is the
   // first touch browsers wait for before a page may make a sound.
   Element intro = app.append("div");
   intro.attr("class", "intro");
   Element introCard = intro.append("div");
-  introCard.attr("class", "introcard");
-  introCard.append("h2").text("turbostack coach");
-  introCard.append("p").text("Play Tetris and see what a self-taught AI makes of every move: where yours ranks among the places the piece could go, how many points it expects it to cost, and the move it would have made.");
+  introCard.attr("class", "introcard welcome");
+  Element hero = introCard.append("div");
+  hero.attr("class", "hero");
+  hero.append("b").text("TURBOSTACK COACH");
+  hero.append("h2").text("Choose a mode");
+  hero.append("p").text("Aim on the board, then tap or click to place. See how each move ranks.");
+  Element choices = introCard.append("div");
+  choices.attr("class", "choices");
+  Element[] starts = Element[].filled(modeNames.len(), choices);
+  i32[] icons = [6, 0, 1, 4];
+  string[] descriptions = ["Take your time. Get feedback.", "Beat the clock with three lives.", "Race on the same pieces.", "Play with up to seven friends."];
+  for (i32 x = 0; x < modeNames.len(); x++) {
+    Element option = choices.append("button");
+    starts[x] = option;
+    if (x == 3) { option.attr("class", "hidden"); }
+    option.append("canvas").pixels(64, 32, badge(icons[x]));
+    Element label = option.append("span");
+    label.append("b").text(modeNames[x]);
+    label.append("small").text(descriptions[x]);
+  }
   // Said again once a coach server answers, when sharing is there to choose.
   Element introData = introCard.append("p");
   introData.text("Your moves are kept in this browser and sent nowhere. You can download or delete them at any time.");
   Element introButtons = introCard.append("div");
   introButtons.attr("class", "introbuttons");
-  Element introPlay = introButtons.append("button");
-  introPlay.attr("class", "primary");
-  introPlay.text("Play");
   // Offered once a coach server answers and this browser has no account.
   Element introAccount = introButtons.append("button");
   introAccount.attr("class", "hidden");
@@ -1366,26 +1430,21 @@ export async i32 main(Page page) {
   Element roomTrouble = roomAskCard.append("p");
   roomTrouble.attr("class", "note");
 
-  Element bar = app.append("div");
-  bar.attr("class", "bar");
-  Element inner = bar.append("div");
-  inner.attr("class", "inner");
-  Element dropButton = inner.append("button");
-  dropButton.attr("class", "primary");
-  dropButton.text("Drop");
+  Element inner = boardCol.insert("div", pieceLine);
+  inner.attr("class", "actions");
+  inner.append("span").attr("class", "placecue");
   Element cycleButton = inner.append("button");
-  cycleButton.text("Next");
+  cycleButton.text("Rotate");
+  cycleButton.attr("title", "Step through nearby placements");
   Element hintButton = inner.append("button");
   hintButton.text("Hint");
-  // On a phone, an icon: five words would not fit in the bar.
-  Element pauseButton = inner.append("button");
+  Element pauseButton = top.insert("button", menuButton);
   pauseButton.attr("aria-label", "Pause");
   Element pauseIcon = pauseButton.append("span");
   pauseIcon.attr("class", "narrow");
   Element pauseWord = pauseButton.append("span");
   pauseWord.attr("class", "wide");
-  inner.append("div").attr("class", "grow");
-  Element newButton = inner.append("button");
+  Element newButton = menu.append("button");
   newButton.text("New game");
 
   // What the handlers ask for, which the loop below carries out.
@@ -1547,7 +1606,7 @@ export async i32 main(Page page) {
   bool fingerMoved = false;
   bool draggedEver = false;
   bool draggedNow = false;
-  // The ghost stepped to another of the nearest, by Shift, the wheel or Next: a tick.
+  // The ghost stepped to another of the nearest, by Shift, the wheel or Rotate: a tick.
   bool ticked = false;
 
   fn<void(f64, f64)> aim = (f64 i, f64 j) => {
@@ -1658,14 +1717,12 @@ export async i32 main(Page page) {
     ticked = true;
     dirty = true;
   });
-  // Space cannot be named among the keys whose default is prevented (they are split on spaces), so Enter drops too.
-  app.on("keydown", Listen.keys("Enter"), (ElementEvent e) => {
+  app.on("keydown", Listen.none(), (ElementEvent e) => {
     touched = true;
     page.resumeAudio();
     // Typing a code or a nickname is not playing.
     if (e.target.tag == "input") { return; }
     if (e.value == "Shift") { if (!paused) { cycle++; ticked = true; dirty = true; } }
-    else if (e.value == " " || e.value == "Enter") { dropAsked = true; }
     else if (e.value == "h" || e.value == "H") { if (aiLevel < 0 && !roomOn) { hint = !hint; dirty = true; } }
     else if (e.value == "m" || e.value == "M") { musicOn = !musicOn; audioChanged = true; }
     else if (e.value == "t" || e.value == "T") { if (aiLevel < 0 && !roomOn) { timerOn = !timerOn; timerChanged = true; } }
@@ -1675,7 +1732,13 @@ export async i32 main(Page page) {
     touched = true;
     page.resumeAudio();
   });
-  dropButton.on("click", Listen.none(), (ElementEvent e) => { dropAsked = true; });
+  bool menuOpen = false;
+  menuButton.attr("aria-expanded", "false");
+  menuButton.on("click", Listen.none(), (ElementEvent e) => {
+    menuOpen = !menuOpen;
+    menu.attr("class", menuOpen ? "settings" : "settings hidden");
+    menuButton.attr("aria-expanded", menuOpen ? "true" : "false");
+  });
   cycleButton.on("click", Listen.none(), (ElementEvent e) => { if (!paused) { cycle++; ticked = true; dirty = true; } });
   soundButton.on("click", Listen.none(), (ElementEvent e) => { soundOn = !soundOn; audioChanged = true; });
   musicButton.on("click", Listen.none(), (ElementEvent e) => { musicOn = !musicOn; audioChanged = true; });
@@ -1694,7 +1757,12 @@ export async i32 main(Page page) {
     levelValue = parseInt(e.value);
     levelAsked = true;
   });
-  newButton.on("click", Listen.none(), (ElementEvent e) => { newAsked = true; });
+  newButton.on("click", Listen.none(), (ElementEvent e) => {
+    newAsked = true;
+    menuOpen = false;
+    menu.attr("class", "settings hidden");
+    menuButton.attr("aria-expanded", "false");
+  });
   endNew.on("click", Listen.none(), (ElementEvent e) => { endAsked = true; });
   suggestUse.on("click", Listen.none(), (ElementEvent e) => { suggestAsked = "apply"; });
   suggestNotNow.on("click", Listen.none(), (ElementEvent e) => { suggestAsked = "later"; });
@@ -1738,10 +1806,15 @@ export async i32 main(Page page) {
   codeInput.on("input", Listen.none(), (ElementEvent e) => { codeTyped = e.value; });
   codeUse.on("click", Listen.none(), (ElementEvent e) => { codeUseAsked = true; });
   historyMore.on("click", Listen.none(), (ElementEvent e) => { historyAllAsked = true; });
-  introPlay.on("click", Listen.none(), (ElementEvent e) => {
-    page.resumeAudio();
-    introPlayAsked = true;
-  });
+  for (i32 x = 0; x < starts.len(); x++) {
+    string selected = modeValues[x];
+    starts[x].on("click", Listen.none(), (ElementEvent e) => {
+      page.resumeAudio();
+      modeValue = selected;
+      modeAsked = true;
+      introPlayAsked = true;
+    });
+  }
   introAccount.on("click", Listen.none(), (ElementEvent e) => {
     page.resumeAudio();
     introAccountAsked = true;
@@ -1819,6 +1892,7 @@ export async i32 main(Page page) {
       nickname = sharing ? jsonField(said, "nickname") : "";
       accountChanged = true;
       accountCard.attr("class", "card account");
+      starts[3].attr("class", "");
       roomOption[0].attr("hidden", null);
       roomOption[0].attr("disabled", null);
       if (sharing) {
@@ -2698,7 +2772,7 @@ export async i32 main(Page page) {
         for (string cut in ["#", "?"]) { if (home.indexOf(cut) >= 0) { home = home.slice(0, home.indexOf(cut)); } }
         if (screen == "ask") {
           roomHead.text("Play in a room");
-          roomSaid.text("A match among friends: everyone plays the same pieces, each on a board of their own, and first place goes to whoever leads the next player by 20 seconds for ten. Make a room and send the others its link, or join one with its code.");
+          roomSaid.text("Everyone gets the same pieces. Hold a 20-second lead for 10 seconds to win. Create a room to invite friends, or enter a code to join.");
           roomGo.text("Join");
           roomGo.attr("class", "primary");
         } else if (screen == "invited") {
@@ -2728,6 +2802,7 @@ export async i32 main(Page page) {
             if (r.here) { here++; }
             Element row = roomWho.append("div");
             row.attr("class", r.here ? "" : "away");
+            row.append("canvas").pixels(64, 32, badge(x % 7));
             Element who = row.append("span");
             who.append("b").text(nameOf(r));
             who.appendText(x == room.you ? " · you" : (r.here ? "" : " · away"));
@@ -2864,6 +2939,10 @@ export async i32 main(Page page) {
         mood = cleared ? "great" : "awful";
         said = "\{thousands(board.score)} points in \{moves.len()} \{moves.len() == 1 ? "piece" : "pieces"}";
       }
+      endReview.text("");
+      if (endNow == 2 && !roomOn && moves.len() > 0 && canSave) {
+        showLink(endReview, reviewLink("g-\{started}-\{gameSeed}"), "Review game");
+      }
       endTitle.text(title);
       endTitle.attr("class", mood);
       endLine.text(said);
@@ -2990,7 +3069,7 @@ export async i32 main(Page page) {
       string colour = share < 0.2 ? "#ef5a52" : (share < 0.4 ? "#e5b33a" : "#e8ecf1");
       string degrees = "\{(share * 3600.0).floor() / 10.0}deg";
       // Drawn from twelve o'clock, the part still left going clockwise: it empties the way a clock hand goes.
-      timeFrame.attr("style", "background: conic-gradient(" + (share < 0.4 ? colour : "#2a78d6") + " 0 \{degrees}, rgba(127, 127, 127, .18) \{degrees} 360deg)");
+      timeFrame.attr("style", "background: conic-gradient(" + (share < 0.4 ? colour : "#f2b342") + " 0 \{degrees}, rgba(127, 127, 127, .18) \{degrees} 360deg)");
       if (ringShown) {
         timeRing.attr("style", "left: \{(1000.0 * mouseX / ((10 * CELL) as f64)).floor() / 10.0}%; top: \{(1000.0 * mouseY / ((ROWS * CELL) as f64)).floor() / 10.0}%; background: conic-gradient(\{colour} 0 \{degrees}, rgba(255, 255, 255, .2) \{degrees} 360deg)");
       }
@@ -3350,6 +3429,17 @@ export async i32 main(Page page) {
         pieceLine.text("Piece \{pieceName(piece)} · \{ps.len()} placements");
       }
       hintButton.attr("class", aiLevel >= 0 || roomOn ? "hidden" : (hint ? "on" : ""));
+      hudScore.text(thousands(board.score));
+      hudLines.text("\{board.linesCleared}/130");
+      i32 visiblePiece = paused || over ? -1 : piece;
+      if (visiblePiece != badgePiece) {
+        badgePiece = visiblePiece;
+        preview.attr("class", badgePiece < 0 ? "current hidden" : "current");
+        if (badgePiece >= 0) {
+          current.attr("aria-label", pieceName(badgePiece));
+          current.pixels(64, 32, badge(badgePiece));
+        }
+      }
       scoreDd.text(thousands(board.score));
       linesDd.text(aiLevel >= 0 || roomOn ? "\{board.linesCleared}" : "\{board.linesCleared}/130");
       piecesDd.text("\{roomBase + moves.len()}");
