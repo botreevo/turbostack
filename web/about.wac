@@ -202,8 +202,10 @@ Node coachArticle() {
           <li>the board, its score and lines so far, and the piece you placed, with the game's start time and piece
             sequence;</li>
           <li>the value of every placement the piece had, your choice, and the model's;</li>
-          <li>how long you took, whether preview assistance was enabled, whether you used a mouse or touch, whether you
-            locked the rotation, and, with the timer on, its level, the time you had and the lives you had left;</li>
+          <li>how long you took, whether preview assistance was enabled, whether the mistake warning was on and stopped
+            this move first, whether the piece was the easier of two, whether the move replaced one you took back,
+            whether you used a mouse or touch, whether you locked the rotation, and, with the timer on, its level, the
+            time you had and the lives you had left;</li>
           <li>the server's time when it arrived.</li>
         </ul>
         <p>To play on another device, choose <em>Link another device</em> for a code that works once within ten minutes,

@@ -202,6 +202,9 @@ export u8[] render(u8[] colours, i32 cell, i32 piece, i32[] solid, i32[] ghost, 
   return renderPreview(colours, cell, piece, solid, ghost, outline, dim, ending, -1);
 }
 
+/** The tint of a placement the mistake warning stopped: bright red, and filled in, whatever the colour coding says. */
+export static i32 WARNED = 0xff2424;
+
 export u8[] renderPreview(u8[] colours, i32 cell, i32 piece, i32[] solid, i32[] ghost, i32[] outline, bool dim, bool ending, i32 tint) {
   i32[] mark = i32[].filled(200, 0);
   for (i32 x in ghost) { mark[x] = 1; }
@@ -235,7 +238,7 @@ export u8[] renderPreview(u8[] colours, i32 cell, i32 piece, i32[] solid, i32[] 
         // Red still signals a fatal move. The translucent centre distinguishes a target from a placed piece.
         i32 p = ending ? ENDING : (tint >= 0 ? tint : COLOURS[piece]);
         bool rim = cx < 1 || cy < 1 || cx == cell - 2 || cy == cell - 2;
-        i32 weight = rim ? 8 : (ending || tint >= 0 ? 4 : 1);
+        i32 weight = rim ? 8 : (!ending && tint == WARNED ? 7 : (ending || tint >= 0 ? 4 : 1));
         r = (((p >> 16) & 255) * weight + r * (8 - weight)) / 8;
         g = (((p >> 8) & 255) * weight + g * (8 - weight)) / 8;
         b = ((p & 255) * weight + b * (8 - weight)) / 8;

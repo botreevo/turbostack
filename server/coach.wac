@@ -538,13 +538,16 @@ async Response move(Sys sys, Config c, Request r, i64 now) {
     string[] had = await lines(sys, game);
     for (string line in had) {
       auto row = parse(line.toBytes());
-      if (row.isOk()) { c.kept.set(game + "#\{wholeOf(row.ok()!.member("move")?.member("move"))}", true); }
+      if (row.isOk()) {
+        JsonValue? shared = row.ok()!.member("move");
+        c.kept.set(game + "#\{wholeOf(shared?.member("move"))}#\{wholeOf(shared?.member("choice"))}", true);
+      }
     }
     c.loaded.set(game, true);
   }
   // Checked and marked with no wait between, so the same move sent twice at once is still written once; the mark is
-  // taken back if the move is then not kept.
-  string key = game + "#\{number}";
+  // taken back if the move is then not kept. A move taken back and played another way is a move of its own.
+  string key = game + "#\{number}#\{wholeOf(mv.member("choice"))}";
   if (c.kept.has(key)) { return empty(string[]()); }
   c.kept.set(key, true);
   string line = "{\"at\":\{now},\"move\":" + withoutNewlines(string.fromBytes(r.body)) + "}\n";
@@ -877,6 +880,32 @@ async Response gameMove(Sys sys, Config c, Request r, string id, i64 now) {
   }
   if (number != count + (1 as i64)) { return text(409, "A move before this one is missing."); }
   if (!(await appended(sys, path, line + "\n"))) { return text(500, "The move could not be kept."); }
+  await resized(sys, c, dir);
+  return empty(string[]());
+}
+
+/**
+ * The saved game's last move taken back: `{"start", "seed", "move"}`, where `move` is the last kept. A move not yet
+ * kept has nothing to take back; any other is 409, as the game went on elsewhere.
+ */
+async Response gameUndo(Sys sys, Config c, Request r, string id, i64 now) {
+  if (!take(c, "game " + id, MOVE_RATE, MOVE_BURST, now)) { return text(429, "Moves are arriving too fast."); }
+  auto parsed = parse(r.body);
+  if (parsed.isErr() || parsed.ok()!.object() is null) { return text(400, "An undo is one JSON object."); }
+  JsonValue mv = parsed.ok()!;
+  i64 number = wholeOf(mv.member("move"));
+  string dir = playerDir(c, id);
+  string path = dir + "/game.jsonl";
+  string[] rows = await lines(sys, path);
+  if (rows.len() == 0 || !sameGame(rows[0], wholeOf(mv.member("start")), wholeOf(mv.member("seed")))) {
+    return text(404, "That game is not the one saved.");
+  }
+  i64 count = (rows.len() - 1) as i64;
+  if (number == count + (1 as i64)) { return empty(string[]()); }
+  if (number != count || number < 1 as i64) { return text(409, "Only the last move kept can be taken back."); }
+  string kept = "";
+  for (i32 x = 0; x < rows.len() - 1; x++) { kept += rows[x] + "\n"; }
+  await sys.files().writeFile(path, kept.toBytes());
   await resized(sys, c, dir);
   return empty(string[]());
 }
@@ -1666,7 +1695,7 @@ async Response handle(Sys sys, Config c, Request r) {
     if (had.len() > 0 && !(await deleted(sys, c, had))) { await merge(sys, c, accountOf(c, hashed(had)), accountOf(c, hashed(id)), now); }
     return jsonResponse(200, await meJson(sys, c, id), [setId(id, ID_SECONDS)]);
   }
-  if (r.path == "/api/link-code" || r.path == "/api/nickname" || r.path == "/api/game/move" || r.path == "/api/game/end" || r.path == "/api/game/ai-match") {
+  if (r.path == "/api/link-code" || r.path == "/api/nickname" || r.path == "/api/game/move" || r.path == "/api/game/undo" || r.path == "/api/game/end" || r.path == "/api/game/ai-match") {
     string id = cookieId(r);
     if (id.len() == 0) { return text(403, "This browser has no account."); }
     if (await deleted(sys, c, id)) { return Response(403, "text/plain; charset=utf-8", "This account was deleted.".toBytes(), [setId("", 0 as i64)]); }
@@ -1676,6 +1705,7 @@ async Response handle(Sys sys, Config c, Request r) {
     }
     if (r.path == "/api/nickname") { return await setNickname(sys, c, r, id); }
     if (r.path == "/api/game/move") { return await gameMove(sys, c, r, id, now); }
+    if (r.path == "/api/game/undo") { return await gameUndo(sys, c, r, id, now); }
     if (r.path == "/api/game/ai-match") { return await aiMatch(sys, c, r, id, now); }
     return await gameEnd(sys, c, r, id, now);
   }
