@@ -1,0 +1,819 @@
+// A finished game, looked back over: every move stepped through or played back, with what the model made of each,
+// the moves that cost the most, and in a match the other boards as they stood at the same moment.
+//
+// It is the coach's page under another address (`web/coach.wac` hands over to `reviewMain` when the address starts
+// `review-`), so it is the same file, the same model and the same account:
+//
+// - `#review-g-<start>-<seed>`: a game played alone or against the AI. Its moves are the lines kept as it was played —
+//   the position, the placement, and the model's value of every placement — asked of the server
+//   (`/api/replay/<start>-<seed>`), or read from this browser's own copy where there is no account. Nothing is judged
+//   again: what is shown is what was said at the time. A match against the AI has the AI's moves too, when the match
+//   was played since they began to be kept.
+// - `#review-m-<match>`: a match in a room, from its record (`/api/match/<match>/moves`): every player's pieces,
+//   placements and times. The boards are played out again from those, and the moves judged here, as they are looked at
+//   and then in order, since the record keeps no values.
+
+import { Page, Element, ElementEvent, Listen, Origin } from "web";
+import { Result, Vec } from "core";
+import { Device, loadWeights } from "tensor";
+import { Board, Placement, pieceName } from "../src/board.wac";
+import { Pieces } from "../src/game.wac";
+import { finalScoresOf } from "../src/selfplay.wac";
+import { ValueConfig, ValueNet } from "../src/value.wac";
+import { parseInt, parseNumber } from "../src/text.wac";
+import { dualWeights } from "./dualweights.wac";
+import { ROWS, cellsOf, coloured, drawRace, ordinal, px, render, svgPart, thousands, whole } from "./draw.wac";
+import { GRADE_BOUNDS, NONE, bestOf, gradeClassFor, gradeFor, lookValue, topOf, unbase64 } from "./judge.wac";
+import { ago, numberIn, pushLines, textIn } from "./lines.wac";
+import { handicapShown } from "./room.wac";
+
+static i32 CELL = 24;
+static i32 THUMB = 6;
+/** How much faster than it was played a game can be played back. */
+static f64[] SPEEDS = [1.0, 2.0, 4.0, 8.0];
+
+/** One move of a game looked back over: the board it was made on, where the piece went, and what the model made of it. */
+struct Step {
+  i32 number;
+  Board before;
+  u8[] colours;
+  i32 piece;
+  Placement[] ps;
+  Board[] cs;
+  /** Each placement's greedy value (empty until worked out) and its value a piece ahead (`NONE` where not looked at). */
+  f32[] q;
+  f32[] la;
+  i32 choice;
+  /** How long was taken over it, in milliseconds, or -1 where that is not kept; and when it was made, from the start. */
+  f64 ms;
+  f64 at;
+  bool judged;
+  i32 best;
+  f64 loss;
+  i32 rank;
+}
+
+/** One player's side of a game: theirs, another's in a room, or the AI's. */
+struct Side {
+  string name;
+  bool you;
+  /** The AI's own side: its moves are the model's, so there is nothing to judge. */
+  bool model;
+  /** What is said under the name: a place, a result. */
+  string note;
+  f64 handicap;
+  Vec<Step> steps;
+  /** The board after the last move. */
+  u8[] last;
+  i32 score;
+  i32 cleared;
+}
+
+static string STYLE = """
+  .review h1 { margin: 6px 4px 0; }
+  .review .sub { margin: 2px 4px 12px; color: var(--muted); }
+  .review nav.top { justify-content: flex-start; }
+  .sides { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+  .review .hidden { display: none; }
+  .sides button { display: flex; flex-direction: column; align-items: flex-start; min-height: 0; padding: 6px 12px; font-weight: 500;
+                  font-size: .82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .sides button b { color: var(--text); font-size: .95rem; }
+  .sides button.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .rlayout { display: grid; grid-template-columns: 1fr; gap: 12px; justify-items: center; }
+  .rboard { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; max-width: 26rem; }
+  .rboard canvas { height: max(270px, min(calc(100svh - 330px), 505px)); aspect-ratio: 10 / 16; border-radius: 10px; image-rendering: pixelated; }
+  .transport { display: flex; gap: 6px; width: 100%; justify-content: center; }
+  .transport button { min-height: 40px; min-width: 44px; padding: 0 10px; }
+  .transport button.play { min-width: 84px; }
+  .transport select { font: inherit; border-radius: 12px; border: 1px solid var(--rule); background: var(--card); color: var(--text); padding: 0 6px; }
+  .rboard input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
+  .rboard .where { margin: 0; color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; }
+  .strip { display: flex; align-items: flex-end; height: 56px; gap: 0; margin: 8px 0; border-bottom: 1px solid var(--rule); cursor: pointer; }
+  .strip i { flex: 1 1 0; min-width: 0; background: var(--rule); min-height: 2px; }
+  .strip i.great { background: var(--great); } .strip i.good { background: var(--good); } .strip i.meh { background: var(--meh); }
+  .strip i.bad { background: var(--bad); } .strip i.awful { background: var(--awful); }
+  .strip i.on { outline: 2px solid var(--text); outline-offset: 0; position: relative; z-index: 1; }
+  .tally { margin: 0 0 8px; color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; }
+  .tally b { color: var(--text); }
+  .others { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .others button { all: unset; display: flex; gap: 8px; align-items: flex-start; cursor: pointer; min-width: 0; }
+  .others canvas { width: 60px; height: 96px; flex: none; border-radius: 4px; image-rendering: pixelated; }
+  .others div { min-width: 0; display: flex; flex-direction: column; font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .others b { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .others .score { color: var(--text); font-weight: 700; font-size: 1.05rem; }
+  .racebox { overflow-x: auto; }
+  .review .gone { margin: 30px 4px; color: var(--muted); }
+  @media (min-width: 760px) {
+    .rlayout { grid-template-columns: auto minmax(20rem, 26rem); justify-content: center; align-items: start; gap: 20px; }
+    .rboard canvas { height: max(337px, min(calc(100svh - 330px), 606px)); }
+  }
+""";
+
+/** Every number written in `s`, in order: what a list of them is read by, however it is bracketed. */
+f64[] numbersOf(string s) {
+  Vec<f64> out = Vec.create();
+  u8[] b = s.toBytes();
+  i32 from = -1;
+  for (i32 i = 0; i <= b.len(); i++) {
+    bool part = i < b.len() && ((b[i] >= 48 && b[i] <= 57) || b[i] == 45 || b[i] == 46);
+    if (part && from < 0) { from = i; }
+    if (!part && from >= 0) {
+      out.push(parseNumber(s.slice(from, i)));
+      from = -1;
+    }
+  }
+  return out.toArray();
+}
+
+/** What follows `key` in a line up to `end`: a list as it is written, or "" when it is not there. */
+string listIn(string line, string key, string end) {
+  string k = "\"" + key + "\":";
+  i32 at = line.indexOf(k);
+  if (at < 0) { return ""; }
+  string rest = line.slice(at + k.len(), line.len());
+  i32 to = rest.indexOf(end);
+  return to < 0 ? "" : rest.slice(0, to);
+}
+
+/** The value the judge goes by for placement `k`: looking ahead where it did, greedy where it did not. */
+f32 valueOf(Step s, i32 k) { return s.la[k] > NONE ? s.la[k] : s.q[k]; }
+
+/** A move on `b`, not yet valued. */
+Step stepOn(Board b, u8[] colours, i32 number, i32 piece, i32 choice, f64 ms, f64 at) {
+  Placement[] ps = b.placements(piece);
+  Board[] cs = Board[].filled(ps.len(), b);
+  for (i32 k = 0; k < ps.len(); k++) { cs[k] = b.after(ps[k]); }
+  return Step(number, b, colours, piece, ps, cs, f32[](), f32[].filled(ps.len(), NONE), choice, ms, at, false, 0, 0.0, 0);
+}
+
+/** The verdict on a move whose values are in: the model's choice, what the player's cost, and where it ranked. */
+void settle(Step s) {
+  s.best = bestOf(s.q, s.la);
+  f32 mine = valueOf(s, s.choice);
+  s.loss = (valueOf(s, s.best) as f64) - (mine as f64);
+  if (s.loss < 0.0) { s.loss = 0.0; }
+  i32 rank = 1;
+  for (i32 x = 0; x < s.q.len(); x++) { if (valueOf(s, x) > mine) { rank++; } }
+  s.rank = rank;
+  s.judged = true;
+}
+
+/** The colours of a board known only by which cells are filled: all one colour, since what filled them is not kept. */
+u8[] plain(string cells) {
+  u8[] c = u8[].filled(200, 0 as u8);
+  u8[] b = cells.toBytes();
+  for (i32 x = 0; x < b.len() && x < 200; x++) { if (b[x] == 49) { c[x] = 1 as u8; } }
+  return c;
+}
+
+/** A line as the game's file keeps it: the move itself, out of the server's `{"at":…,"move":{…}}` around it. */
+string moveOf(string row) {
+  i32 at = row.indexOf("\"move\":{");
+  return at >= 0 && at < 30 ? row.slice(at + 7, row.len() - 1) : row;
+}
+
+/**
+ * A game played alone, from the lines kept as it was played, in the order of its moves: each has its board, so a move
+ * the server did not keep leaves a gap and nothing after it is lost. The colours follow from move to move; after a gap
+ * the board is drawn in one colour.
+ */
+Side sideOfLines(Vec<string> rows, string name) {
+  // By move number: insertion sort, since arrays have none of their own. A move kept twice is taken once.
+  Vec<string> sorted = Vec.create();
+  for (i32 i = 0; i < rows.len(); i++) {
+    string row = moveOf(rows.get(i));
+    if (textIn(row, "board").len() != 200) { continue; }
+    f64 n = numberIn(row, "move");
+    i32 at = sorted.len();
+    sorted.push(row);
+    while (at > 0 && numberIn(sorted.get(at - 1), "move") > n) {
+      sorted.set(at, sorted.get(at - 1));
+      at--;
+    }
+    sorted.set(at, row);
+  }
+  Side side = Side(name, true, false, "", 1.0, Vec.create(), u8[].filled(200, 0 as u8), 0, 0);
+  u8[] colours = u8[].filled(200, 0 as u8);
+  string expected = "";
+  i32 lastNumber = 0;
+  f64 clock = 0.0;
+  for (i32 i = 0; i < sorted.len(); i++) {
+    string row = sorted.get(i);
+    i32 number = whole(numberIn(row, "move"));
+    if (number == lastNumber) { continue; }
+    string cells = textIn(row, "board");
+    Board b = Board.fromCompact(cells, 130);
+    b.linesCleared = whole(numberIn(row, "lines"));
+    b.score = whole(numberIn(row, "score"));
+    if (cells != expected) { colours = plain(cells); }
+    i32 piece = whole(numberIn(row, "piece"));
+    i32 choice = whole(numberIn(row, "choice"));
+    f64 ms = numberIn(row, "ms");
+    f64 t = numberIn(row, "t");
+    clock = t >= 0.0 ? t : clock + (ms > 0.0 ? ms : 0.0) + 400.0;
+    if (piece < 0 || piece > 6) { continue; }
+    Step s = stepOn(b, colours, number, piece, choice, ms, clock);
+    if (choice < 0 || choice >= s.ps.len()) { continue; }
+    f64[] q = numbersOf(listIn(row, "q", "]"));
+    if (q.len() == s.ps.len()) {
+      s.q = f32[].filled(q.len(), 0.0 as~ f32);
+      for (i32 k = 0; k < q.len(); k++) { s.q[k] = q[k] as~ f32; }
+      string looked = listIn(row, "la", "}");
+      f64[] la = numbersOf(looked);
+      for (i32 k = 0; k + 1 < la.len(); k += 2) {
+        i32 x = whole(la[k]);
+        if (x >= 0 && x < s.la.len()) { s.la[x] = la[k + 1] as~ f32; }
+      }
+      settle(s);
+    }
+    side.steps.push(s);
+    lastNumber = number;
+    colours = coloured(colours, s.ps[choice], piece);
+    expected = s.cs[choice].compact();
+    side.score = s.cs[choice].score;
+    side.cleared = s.cs[choice].linesCleared;
+  }
+  side.last = colours;
+  return side;
+}
+
+/**
+ * A side played out again from its moves: `log` is `piece, placement, when` for each, or with `pieces`, `placement,
+ * when` and the pieces dealt from it. As in a match, the board is told 130 lines remain at every move.
+ */
+Side sideOfLog(string name, f64[] log, Pieces? pieces) {
+  Side side = Side(name, false, false, "", 1.0, Vec.create(), u8[].filled(200, 0 as u8), 0, 0);
+  Board b = Board.empty(130);
+  u8[] colours = u8[].filled(200, 0 as u8);
+  i32 width = pieces is null ? 3 : 2;
+  for (i32 i = 0; i + width <= log.len(); i += width) {
+    i32 piece = pieces is null ? whole(log[i]) : pieces!.next();
+    i32 choice = whole(log[i + width - 2]);
+    if (piece < 0 || piece > 6) { break; }
+    b.linesMax = b.linesCleared + 130;
+    Step s = stepOn(b, colours, i / width + 1, piece, choice, 0.0 - 1.0, log[i + width - 1]);
+    if (choice < 0 || choice >= s.ps.len()) { break; }
+    side.steps.push(s);
+    colours = coloured(colours, s.ps[choice], piece);
+    b = s.cs[choice];
+    side.score = b.score;
+    side.cleared = b.linesCleared;
+  }
+  side.last = colours;
+  return side;
+}
+
+/** How many of a side's moves had been made by `at`. */
+i32 madeBy(Side side, f64 at) {
+  i32 n = 0;
+  while (n < side.steps.len() && side.steps.get(n).at <= at) { n++; }
+  return n;
+}
+
+/** A time from the start, as minutes and seconds. */
+string clockOf(f64 ms) {
+  i32 s = ms > 0.0 ? (ms / 1000.0) as~ i32 : 0;
+  return "\{s / 60}:\{s % 60 < 10 ? "0" : ""}\{s % 60}";
+}
+
+Element stat(Element parent, string label) {
+  Element row = parent.append("div");
+  row.append("dt").text(label);
+  return row.append("dd");
+}
+
+/** The review of the game the address names, `where` after its `review-`; `style` is the coach's own. */
+export async i32 reviewMain(Page page, string style, string where) {
+  page.title("turbostack coach · a game looked back over");
+  Element root = page.root();
+  root.append("style").text(style + STYLE);
+  Element app = root.append("div");
+  app.attr("class", "app review");
+  app.attr("tabindex", "-1");
+  Element main = app.append("main");
+  Element top = main.append("nav");
+  top.attr("class", "top");
+  Element back = top.append("a");
+  back.attr("href", "./");
+  back.text("← Back to the coach");
+  Element title = main.append("h1");
+  title.text("Loading the game…");
+  Element sub = main.append("p");
+  sub.attr("class", "sub");
+  Element sidesRow = main.append("div");
+  sidesRow.attr("class", "sides hidden");
+  Element layout = main.append("div");
+  layout.attr("class", "rlayout hidden");
+
+  Element boardCol = layout.append("div");
+  boardCol.attr("class", "rboard");
+  Element canvas = boardCol.append("canvas");
+  canvas.attr("role", "img");
+  Element slider = boardCol.append("input");
+  slider.attr("type", "range");
+  slider.attr("min", "1");
+  slider.attr("step", "1");
+  slider.attr("aria-label", "Move");
+  Element transport = boardCol.append("div");
+  transport.attr("class", "transport");
+  Element firstButton = transport.append("button");
+  firstButton.text("⏮");
+  firstButton.attr("aria-label", "First move");
+  Element prevButton = transport.append("button");
+  prevButton.text("◀");
+  prevButton.attr("aria-label", "Move before");
+  Element playButton = transport.append("button");
+  playButton.attr("class", "primary play");
+  playButton.text("Play");
+  Element nextButton = transport.append("button");
+  nextButton.text("▶");
+  nextButton.attr("aria-label", "Next move");
+  Element lastButton = transport.append("button");
+  lastButton.text("⏭");
+  lastButton.attr("aria-label", "Last move");
+  Element speedPick = transport.append("select");
+  speedPick.attr("aria-label", "Playback speed");
+  string[] speedNames = ["1×", "2×", "4×", "8×"];
+  for (i32 x = 0; x < speedNames.len(); x++) {
+    Element o = speedPick.append("option");
+    o.attr("value", "\{x}");
+    o.text(speedNames[x]);
+  }
+  Element whereLine = boardCol.append("p");
+  whereLine.attr("class", "where");
+  Element keysLine = boardCol.append("p");
+  keysLine.attr("class", "help");
+  keysLine.text("← → step · Space plays · Home and End");
+
+  Element panel = layout.append("div");
+  panel.attr("class", "panel");
+  Element verdictCard = panel.append("section");
+  verdictCard.attr("class", "card");
+  Element verdictTitle = verdictCard.append("h2");
+  Element gradeLine = verdictCard.append("p");
+  gradeLine.attr("class", "grade wait");
+  Element detail1 = verdictCard.append("p");
+  detail1.attr("class", "detail");
+  Element detail2 = verdictCard.append("p");
+  detail2.attr("class", "detail");
+  Element legend = verdictCard.append("p");
+  legend.attr("class", "legend");
+
+  Element nowCard = panel.append("section");
+  nowCard.attr("class", "card");
+  nowCard.append("h2").text("After this move");
+  Element nowStats = nowCard.append("dl");
+  Element scoreDd = stat(nowStats, "Score");
+  Element linesDd = stat(nowStats, "Lines");
+  Element lostDd = stat(nowStats, "Points lost so far");
+  Element timeDd = stat(nowStats, "Time");
+
+  Element othersCard = panel.append("section");
+  othersCard.attr("class", "card hidden");
+  othersCard.append("h2").text("The others at this moment");
+  Element othersList = othersCard.append("div");
+  othersList.attr("class", "others");
+
+  Element gameCard = panel.append("section");
+  gameCard.attr("class", "card");
+  Element gameTitle = gameCard.append("h2");
+  gameTitle.text("The whole game");
+  Element tally = gameCard.append("p");
+  tally.attr("class", "tally");
+  Element strip = gameCard.append("div");
+  strip.attr("class", "strip");
+  strip.attr("role", "img");
+  strip.attr("aria-label", "The points each move cost, in order");
+  Element worstTitle = gameCard.append("h2");
+  worstTitle.text("Costliest moves");
+  Element worstList = gameCard.append("div");
+  worstList.attr("class", "worst");
+
+  Element raceCard = panel.append("section");
+  raceCard.attr("class", "card hidden");
+  raceCard.append("h2").text("Scores over the match");
+  Element raceBox = raceCard.append("div");
+  raceBox.attr("class", "racebox");
+  Element race = raceBox.append("svg");
+
+  Element gone = main.append("p");
+  gone.attr("class", "gone");
+
+  // What was asked for, by the buttons and the keys.
+  i32 jump = -1;
+  i32 stepBy = 0;
+  bool playAsked = false;
+  i32 sideAsked = -1;
+  i32 speed = 0;
+  firstButton.on("click", Listen.none(), (ElementEvent e) => { jump = 0; });
+  lastButton.on("click", Listen.none(), (ElementEvent e) => { jump = 1000000; });
+  prevButton.on("click", Listen.none(), (ElementEvent e) => { stepBy = -1; });
+  nextButton.on("click", Listen.none(), (ElementEvent e) => { stepBy = 1; });
+  playButton.on("click", Listen.none(), (ElementEvent e) => { playAsked = true; });
+  slider.on("input", Listen.none(), (ElementEvent e) => { jump = parseInt(e.value) - 1; });
+  speedPick.on("input", Listen.none(), (ElementEvent e) => { speed = parseInt(e.value); });
+  app.on("keydown", Listen.keys("ArrowLeft ArrowRight Home End"), (ElementEvent e) => {
+    if (e.target.tag == "select") { return; }
+    if (e.value == "ArrowLeft") { stepBy = -1; }
+    else if (e.value == "ArrowRight") { stepBy = 1; }
+    else if (e.value == "Home") { jump = 0; }
+    else if (e.value == "End") { jump = 1000000; }
+    else if (e.value == " " && e.target.tag != "button") { playAsked = true; }
+  });
+  app.focus();
+
+  Device d = Device.cpu();
+  ValueNet net = ValueNet.create(d, ValueConfig.dual());
+  bool model = loadWeights(net.params, unbase64(dualWeights())).isOk();
+
+  // The game asked for.
+  Vec<Side> sides = Vec.create();
+  string said = "";
+  string kind = where.len() > 2 ? where.slice(0, 2) : "";
+  string name = where.len() > 2 ? where.slice(2, where.len()) : "";
+  Result<Origin, string> origin = await Origin.of(page.sys);
+  // The account's history, when there is one: it says how each game went.
+  Vec<string> history = Vec.create();
+  if (origin.isOk()) {
+    auto got = await origin.ok()!.request("GET", "/api/history", string[](), u8[]());
+    if (got.isOk() && got.ok()!.status == 200) { pushLines(history, got.ok()!.text()); }
+  }
+  f64 serverNow = history.len() > 0 ? numberIn(history.get(0), "now") : 0.0;
+  if (kind == "g-") {
+    Vec<string> rows = Vec.create();
+    if (origin.isOk()) {
+      auto got = await origin.ok()!.request("GET", "/api/replay/" + name, string[](), u8[]());
+      if (got.isOk() && got.ok()!.status == 200) { pushLines(rows, got.ok()!.text()); }
+    }
+    // Without an account, or for a game from before there was one, this browser's own copy.
+    if (rows.len() == 0) { pushLines(rows, string.fromBytes((await page.sys.readFile("coach-" + name + ".jsonl")).orElse(u8[]()))); }
+    string aiLog = "";
+    for (i32 i = 0; i < rows.len(); i++) { if (rows.get(i).indexOf("{\"ai\":\"") == 0) { aiLog = textIn(rows.get(i), "ai"); } }
+    Side mine = sideOfLines(rows, "You");
+    i32 dash = name.indexOf("-");
+    string start = dash > 0 ? name.slice(0, dash) : "";
+    i32 seed = dash > 0 ? parseInt(name.slice(dash + 1, name.len())) : 0;
+    // How it went, as the history has it: a game's own line, and a match's against the AI.
+    string solo = "";
+    string versus = "";
+    for (i32 i = 1; i < history.len(); i++) {
+      string h = history.get(i);
+      if (h.indexOf("\"start\":" + start + ",") < 0) { continue; }
+      if (textIn(h, "how") == "ai") { versus = h; }
+      else if (textIn(h, "how") != "room") { solo = h; }
+    }
+    if (mine.steps.len() == 0) {
+      said = "This game's moves are not kept: it may be older than the server keeps games, or have been played in another browser without an account.";
+    } else {
+      sides.push(mine);
+      string first = moveOf(rows.get(0));
+      bool timed = numberIn(first, "limit") > 0.0;
+      string when = "";
+      if (versus.len() > 0 && serverNow > 0.0) { when = " · " + ago(serverNow - numberIn(versus, "end")); }
+      else if (solo.len() > 0 && serverNow > 0.0) { when = " · " + ago(serverNow - numberIn(solo, "end")); }
+      if (versus.len() > 0 || aiLog.len() > 0) {
+        i32 won = versus.len() > 0 ? whole(numberIn(versus, "won")) : -1;
+        title.text("A match against the AI" + (versus.len() > 0 ? " at level \{whole(numberIn(versus, "level"))}" : ""));
+        mine.note = won == 1 ? "won" : (won == 2 ? "drew" : (won == 0 ? "lost" : ""));
+        sub.text((versus.len() > 0 ? "You \{mine.note}, \{thousands(whole(numberIn(versus, "score")))} to \{thousands(whole(numberIn(versus, "ai")))}" : "\{thousands(mine.score)} points")
+                 + " · \{mine.steps.len()} pieces" + when);
+        if (aiLog.len() > 0) {
+          Side ai = sideOfLog("The AI", numbersOf(aiLog), Pieces.seeded(seed));
+          ai.model = true;
+          ai.note = won == 1 ? "lost" : (won == 0 ? "won" : (won == 2 ? "drew" : ""));
+          sides.push(ai);
+        }
+      } else {
+        string how = textIn(solo, "how");
+        title.text(timed ? "A timed game at level \{whole(numberIn(first, "level"))}" : "A practice game");
+        sub.text("\{thousands(mine.score)} points · \{mine.cleared} lines · \{mine.steps.len()} pieces"
+                 + (how == "cleared" ? " · cleared all 130 lines" : (how == "topped" ? " · topped out" : (how == "timeout" ? " · ran out of time" : (how == "unfinished" ? " · left unfinished" : ""))))
+                 + when);
+      }
+    }
+  } else if (kind == "m-") {
+    Vec<string> rows = Vec.create();
+    if (origin.isOk()) {
+      auto got = await origin.ok()!.request("GET", "/api/match/" + name + "/moves", string[](), u8[]());
+      if (got.isOk() && got.ok()!.status == 200) { pushLines(rows, got.ok()!.text()); }
+    }
+    if (rows.len() < 3) {
+      said = "That match's record is not kept, or it was not one you played in.";
+    } else {
+      i32 yours = 0;
+      i32 of = (rows.len() - 1) / 2;
+      for (i32 i = 0; i < of; i++) {
+        string who = rows.get(1 + 2 * i);
+        string called = textIn(who, "name");
+        Side side = sideOfLog(called.len() > 0 ? called : "A player who has gone", numbersOf(rows.get(2 + 2 * i)), null);
+        side.you = who.indexOf("\"you\":true") >= 0;
+        f64 x = numberIn(who, "x");
+        side.handicap = x > 0.0 ? x : 1.0;
+        i32 place = whole(numberIn(who, "place"));
+        side.note = (place > 0 ? ordinal(place) : "") + (side.handicap != 1.0 ? " · " + handicapShown(side.handicap) : "");
+        // A player who deleted their account has no moves here: their score is what the record says.
+        if (side.steps.len() == 0) {
+          side.score = whole(numberIn(who, "score"));
+          side.note += " · moves not kept";
+        }
+        if (side.you) {
+          yours = whole(numberIn(who, "place"));
+          sideAsked = i;
+        }
+        sides.push(side);
+      }
+      title.text("A match in a room");
+      sub.text((yours > 0 ? "You came \{ordinal(yours)} of \{of}" : "\{of} players")
+               + (serverNow > 0.0 ? " · " + ago(serverNow - numberIn(rows.get(0), "end")) : ""));
+    }
+  } else {
+    said = "There is no game at this address.";
+  }
+  if (!model && said.len() == 0 && kind == "m-") { said = "The model could not be loaded, so this match's moves cannot be judged here."; }
+  if (sides.len() == 0 || said.len() > 0) {
+    title.text("Nothing to look back over");
+    gone.text(said);
+    while (true) { await page.nextFrame(); }
+  }
+  layout.attr("class", "rlayout");
+
+  // The sides to choose between, and the others' boards, when there is more than one.
+  bool several = sides.len() > 1;
+  Element[] sideButtons = Element[].filled(sides.len(), sidesRow);
+  Element[] otherTiles = Element[].filled(sides.len(), othersList);
+  Element[] otherCanvases = Element[].filled(sides.len(), othersList);
+  Element[] otherScores = Element[].filled(sides.len(), othersList);
+  if (several) {
+    sidesRow.attr("class", "sides");
+    othersCard.attr("class", "card");
+    raceCard.attr("class", "card");
+    for (i32 i = 0; i < sides.len(); i++) {
+      i32 which = i;
+      Side side = sides.get(i);
+      Element b = sidesRow.append("button");
+      b.append("b").text(side.name + (side.you && side.name != "You" ? " · you" : ""));
+      b.append("span").text("\{thousands(side.score)}" + (side.note.len() > 0 ? " · " + side.note : ""));
+      b.on("click", Listen.none(), (ElementEvent e) => { sideAsked = which; });
+      sideButtons[i] = b;
+      Element tile = othersList.append("button");
+      tile.on("click", Listen.none(), (ElementEvent e) => { sideAsked = which; });
+      otherCanvases[i] = tile.append("canvas");
+      Element words = tile.append("div");
+      words.append("b").text(side.name);
+      otherScores[i] = words.append("span");
+      otherScores[i].attr("class", "score");
+      otherTiles[i] = tile;
+    }
+    // Each side's score over the match, as it counted: by its handicap.
+    string[] who = string[].filled(sides.len(), "");
+    Vec<i32>[] sc = Vec<i32>[].filled(sides.len(), Vec.create());
+    Vec<f64>[] tm = Vec<f64>[].filled(sides.len(), Vec.create());
+    f64 end = 1.0;
+    for (i32 i = 0; i < sides.len(); i++) {
+      Side side = sides.get(i);
+      who[i] = side.name.slice(0, side.name.len() < 6 ? side.name.len() : 6);
+      Vec<i32> scores = Vec.create();
+      Vec<f64> times = Vec.create();
+      for (i32 k = 0; k < side.steps.len(); k++) {
+        Step s = side.steps.get(k);
+        scores.push(whole((s.cs[s.choice].score as f64) * side.handicap));
+        times.push(s.at);
+        if (s.at > end) { end = s.at; }
+      }
+      sc[i] = scores;
+      tm[i] = times;
+    }
+    drawRace(race, who, sc, tm, end, 340.0, 130.0);
+  }
+
+  i32 sel = 0;
+  i32 at = 0;
+  bool playing = false;
+  f64 dueAt = 0.0;
+  bool dirty = true;
+  bool sideChanged = true;
+  bool tallyDirty = true;
+  // The moves of the side shown still to be judged are judged in order, from here.
+  i32 judgeFrom = 0;
+  Element[] bars = Element[]();
+
+  while (true) {
+    f64 now = page.now();
+    if (sideAsked >= 0) {
+      // Another side, at the same moment of the match.
+      i32 to = sideAsked;
+      sideAsked = -1;
+      if (to < sides.len() && sides.get(to).steps.len() > 0 && (to != sel || sideChanged)) {
+        f64 moment = sides.get(sel).steps.len() > 0 && !sideChanged ? sides.get(sel).steps.get(at).at : 0.0;
+        sel = to;
+        i32 made = madeBy(sides.get(sel), moment);
+        at = made > 0 ? made - 1 : 0;
+        sideChanged = true;
+        playing = false;
+      }
+    }
+    Side side = sides.get(sel);
+    i32 count = side.steps.len();
+    if (jump >= 0) {
+      at = jump >= count ? count - 1 : jump;
+      jump = -1;
+      playing = false;
+      dirty = true;
+    }
+    if (stepBy != 0) {
+      i32 to = at + stepBy;
+      stepBy = 0;
+      if (to >= 0 && to < count) { at = to; }
+      playing = false;
+      dirty = true;
+    }
+    if (playAsked) {
+      playAsked = false;
+      playing = !playing;
+      // Played from the end, it starts over.
+      if (playing && at >= count - 1) { at = 0; }
+      dueAt = 0.0;
+      dirty = true;
+    }
+    if (playing) {
+      if (dueAt == 0.0 && at + 1 < count) {
+        f64 wait = (side.steps.get(at + 1).at - side.steps.get(at).at) / SPEEDS[speed < 0 || speed > 3 ? 0 : speed];
+        dueAt = now + (wait < 120.0 ? 120.0 : (wait > 3000.0 ? 3000.0 : wait));
+      }
+      if (at + 1 >= count) {
+        playing = false;
+        dirty = true;
+      } else if (now >= dueAt) {
+        at++;
+        dueAt = 0.0;
+        dirty = true;
+      }
+    }
+
+    if (sideChanged) {
+      sideChanged = false;
+      dirty = true;
+      tallyDirty = true;
+      judgeFrom = 0;
+      slider.attr("max", "\{count}");
+      for (i32 i = 0; i < sideButtons.len() && several; i++) { sideButtons[i].attr("class", i == sel ? "on" : ""); }
+      while (strip.kids.len() > 0) { strip.kidAt(0).remove(); }
+      bars = Element[].filled(count, strip);
+      for (i32 k = 0; k < count; k++) {
+        i32 which = k;
+        Element bar = strip.append("i");
+        bar.on("click", Listen.none(), (ElementEvent e) => { jump = which; });
+        bars[k] = bar;
+      }
+      gameTitle.text(several ? (side.you ? "Your game" : side.name + "'s game") : "The whole game");
+      strip.attr("class", side.model ? "strip hidden" : "strip");
+      worstTitle.attr("class", side.model ? "hidden" : "");
+      worstList.attr("class", side.model ? "worst hidden" : "worst");
+    }
+
+    // The judge's work, a little a frame: the move shown first, then the rest of this side's in order.
+    if (!side.model && model) {
+      i32 work = -1;
+      if (!side.steps.get(at).judged) { work = at; }
+      else {
+        while (judgeFrom < count && side.steps.get(judgeFrom).judged) { judgeFrom++; }
+        if (judgeFrom < count) { work = judgeFrom; }
+      }
+      if (work >= 0) {
+        Step w = side.steps.get(work);
+        if (w.q.len() == 0) {
+          w.q = finalScoresOf(d, net, w.cs, 0);
+        } else {
+          i32[] wanted = topOf(w.q, 3);
+          i32 look = -1;
+          for (i32 x in wanted) { if (look < 0 && !(w.la[x] > NONE)) { look = x; } }
+          if (look < 0 && !(w.la[w.choice] > NONE)) { look = w.choice; }
+          if (look >= 0) {
+            w.la[look] = lookValue(d, net, w.cs[look]);
+          } else {
+            settle(w);
+            tallyDirty = true;
+            if (work == at) { dirty = true; }
+          }
+        }
+      }
+    }
+
+    if (tallyDirty) {
+      tallyDirty = false;
+      i32 judged = 0;
+      i32 best = 0;
+      f64 lost = 0.0;
+      Vec<i32> order = Vec.create();
+      for (i32 k = 0; k < count; k++) {
+        Step s = side.steps.get(k);
+        if (!s.judged) {
+          bars[k].attr("class", k == at ? "on" : "");
+          bars[k].attr("style", null);
+          continue;
+        }
+        judged++;
+        lost += s.loss;
+        if (s.choice == s.best) { best++; }
+        f64 tall = s.loss > 1000.0 ? 100.0 : s.loss / 10.0;
+        bars[k].attr("class", gradeClassFor(s.choice == s.best, s.loss) + (k == at ? " on" : ""));
+        bars[k].attr("style", "height: \{whole(tall < 6.0 ? 6.0 : tall)}%");
+        bars[k].attr("title", "Move \{s.number}: " + gradeFor(s.choice == s.best, s.loss));
+        if (s.loss < GRADE_BOUNDS[1]) { continue; }
+        i32 into = order.len();
+        order.push(k);
+        while (into > 0 && side.steps.get(order.get(into - 1)).loss < s.loss) {
+          order.set(into, order.get(into - 1));
+          into--;
+        }
+        order.set(into, k);
+      }
+      tally.text("");
+      if (side.model) {
+        tally.text("The AI plays the model's own choice at every move, so there is nothing to judge.");
+      } else if (judged == 0) {
+        tally.text("Judging the moves…");
+      } else {
+        tally.append("b").text("\{whole(100.0 * (best as f64) / (judged as f64))}%");
+        tally.appendText(" best moves · ");
+        tally.append("b").text("−\{thousands(whole(lost / (judged as f64)))}");
+        tally.appendText(" a piece · \{thousands(whole(lost))} points lost" + (judged < count ? " · judged \{judged} of \{count} so far" : ""));
+      }
+      while (worstList.kids.len() > 0) { worstList.kidAt(0).remove(); }
+      if (order.len() == 0 && !side.model) {
+        Element none = worstList.append("p");
+        none.attr("class", "empty");
+        none.text(judged < count ? "None found yet." : "Nothing costly.");
+      }
+      for (i32 t = 0; t < order.len() && t < 5; t++) {
+        i32 which = order.get(t);
+        Step s = side.steps.get(which);
+        Element b = worstList.append("button");
+        b.text("Move \{s.number} · −\{thousands(whole(s.loss))} · " + gradeFor(false, s.loss));
+        b.on("click", Listen.none(), (ElementEvent e) => { jump = which; });
+      }
+      dirty = true;
+    }
+
+    if (dirty) {
+      dirty = false;
+      Step s = side.steps.get(at);
+      for (i32 k = 0; k < count; k++) {
+        Step sk = side.steps.get(k);
+        string cls = sk.judged ? gradeClassFor(sk.choice == sk.best, sk.loss) : "";
+        bars[k].attr("class", k == at ? cls + " on" : cls);
+      }
+      bool differs = s.judged && s.choice != s.best;
+      canvas.pixels(10 * CELL, ROWS * CELL,
+                    render(s.colours, CELL, s.piece, cellsOf(s.ps[s.choice]), i32[](), differs ? cellsOf(s.ps[s.best]) : i32[](), true, false));
+      canvas.attr("aria-label", "The board at move \{s.number}, piece \{pieceName(s.piece)}");
+      slider.prop("value", "\{at + 1}");
+      playButton.text(playing ? "Pause" : "Play");
+      whereLine.text("Move \{at + 1} of \{count} · piece \{pieceName(s.piece)} · \{clockOf(s.at)}");
+      verdictTitle.text((several ? side.name + " · " : "") + "Move \{s.number}");
+      if (side.model) {
+        gradeLine.attr("class", "grade wait");
+        gradeLine.text("The AI's move");
+        detail1.text("It plays what the model would.");
+        detail2.text("");
+        legend.text("Filled: its move");
+      } else if (!s.judged) {
+        gradeLine.attr("class", "grade wait");
+        gradeLine.text("Judging…");
+        detail1.text("");
+        detail2.text("");
+        legend.text("Filled: the move played");
+      } else {
+        string whose = side.you ? "yours" : "theirs";
+        gradeLine.attr("class", "grade " + gradeClassFor(s.choice == s.best, s.loss));
+        gradeLine.text(gradeFor(s.choice == s.best, s.loss));
+        detail1.text(s.choice == s.best ? "The model would have played this too."
+                     : "\{ordinal(s.rank)} of \{s.ps.len()} placements · costs about \{thousands(whole(s.loss))} points");
+        detail2.text("Model expects \{thousands(whole(valueOf(s, s.best) as f64))} after its move, \{thousands(whole(valueOf(s, s.choice) as f64))} after \{whose}"
+                     + (s.ms >= 0.0 ? " · \{whole(s.ms / 100.0) / 10}.\{whole(s.ms / 100.0) % 10} s to decide" : ""));
+        legend.text(s.choice == s.best ? "Filled: the move played, and the model's" : "Filled: the move played · outlined: the model's");
+      }
+      Board after = s.cs[s.choice];
+      scoreDd.text(thousands(after.score) + (side.handicap != 1.0 ? " " + handicapShown(side.handicap) : ""));
+      linesDd.text("\{after.linesCleared}");
+      f64 lostSoFar = 0.0;
+      for (i32 k = 0; k <= at; k++) { if (side.steps.get(k).judged) { lostSoFar += side.steps.get(k).loss; } }
+      lostDd.text(side.model ? "–" : thousands(whole(lostSoFar)));
+      timeDd.text(clockOf(s.at));
+      // The other boards as they stood when this move was made.
+      for (i32 i = 0; i < sides.len() && several; i++) {
+        Side other = sides.get(i);
+        otherTiles[i].attr("class", i == sel ? "hidden" : "");
+        if (i == sel) { continue; }
+        i32 made = madeBy(other, s.at);
+        u8[] colours = made < other.steps.len() ? other.steps.get(made).colours : other.last;
+        i32 score = made == 0 ? 0 : other.steps.get(made - 1).cs[other.steps.get(made - 1).choice].score;
+        if (other.steps.len() == 0) { score = other.score; }
+        otherCanvases[i].pixels(10 * THUMB, ROWS * THUMB, render(colours, THUMB, 0, i32[](), i32[](), i32[](), false, false));
+        otherScores[i].text(thousands(score));
+      }
+    }
+
+    await page.nextFrame();
+  }
+}

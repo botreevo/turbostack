@@ -64,6 +64,11 @@
 // watched, on a television say, at `watch#<code>` (`web/watch.wac`). A finished match goes into the history of every
 // player with an account, and so does a match against the AI.
 //
+// **A finished game is looked back over** on another screen (`web/review.wac`), which this page becomes when its
+// address starts `review-`: every game in the history links to it, and so does the line that says a game is over.
+// What it plays back is what is kept as the game is played: each move's line (below), which also says when it was made
+// (`t`, milliseconds from the game's start), and in a match against the AI the AI's moves and their times.
+//
 // **Pause** (the Pause button, P or Escape, and on its own when the page is hidden) stops the clock, the timer and
 // the AI, and blurs the board heavily: its shape shows through, not enough to plan a move by.
 //
@@ -90,6 +95,9 @@ import { dualLook, finalScoresOf } from "../src/selfplay.wac";
 import { ValueConfig, ValueNet } from "../src/value.wac";
 import { parseInt, parseNumber, splitOn } from "../src/text.wac";
 import { dualWeights } from "./dualweights.wac";
+import { GRADE_BOUNDS, NONE, bestOf, gradeClassFor, gradeFor, lookValue, topOf, unbase64 } from "./judge.wac";
+import { ago, numberIn, pushLines, textIn } from "./lines.wac";
+import { reviewMain } from "./review.wac";
 import { AIM_TOP, COLOURS, ENDING, ROWS, TOP_ROW, cellsOf, coloured, drawRace, ordinal, px, render, svgPart, thousands, whole } from "./draw.wac";
 import { COUNTING, DONE, HOLD_MS, LEAD_BONUS, LEAD_MS, LOBBY, NOTCHES, PLAYING, Rival, RoomView, UNHEARD, handicapShown, multiplierOf, nameOf } from "./room.wac";
 import { RATE, landing, tick, clearing, bell, droop, fall, win, music } from "./sounds.wac";
@@ -143,11 +151,6 @@ f64 pieceMs(i32 level) {
   return 1000.0 * ((CYCLE_FALL + 1.0) * frames + CYCLE_DELAY + CYCLE_CLEARS * 18.5) / 60.0988;
 }
 
-/** A move's grade by the expected points it cost: the bounds are first guesses, to be set from measured play. */
-static f64[] GRADE_BOUNDS = [15.0, 100.0, 300.0, 800.0];
-static string[] GRADE_NAMES = ["Excellent", "Good", "Inaccuracy", "Mistake", "Blunder"];
-static string[] GRADE_CLASSES = ["great", "good", "meh", "bad", "awful"];
-
 /** A move you made, and once judged, what the model made of it. */
 struct Move {
   i32 number;
@@ -175,29 +178,8 @@ struct Move {
   i32 best;
   f64 loss;
   i32 rank;
-}
-
-static f32 NONE = -1.0e30;
-
-/** Base64 to bytes, for the weights the page carries. */
-u8[] unbase64(string s) {
-  u8[] c = s.toBytes();
-  i32[] value = i32[].filled(256, -1);
-  u8[] digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toBytes();
-  for (i32 k = 0; k < 64; k++) { value[digits[k] as i32] = k; }
-  i32 pad = 0;
-  while (pad < c.len() && c[c.len() - 1 - pad] == 61) { pad++; }
-  u8[] out = u8[].filled((c.len() / 4) * 3 - pad, 0 as u8);
-  i32 o = 0;
-  for (i32 i = 0; i + 3 < c.len(); i += 4) {
-    i32 v = 0;
-    for (i32 k = 0; k < 4; k++) { v = (v << 6) | (value[c[i + k] as i32] < 0 ? 0 : value[c[i + k] as i32]); }
-    for (i32 k = 0; k < 3; k++) {
-      if (o < out.len()) { out[o] = ((v >> (16 - 8 * k)) & 255) as~ u8; }
-      o++;
-    }
-  }
-  return out;
+  /** When it was made, in milliseconds from the game's start: on a match's clock in a match, and the page's otherwise. */
+  f64 at;
 }
 
 /** The value the judge goes by: looking ahead where it did, greedy where it did not. */
@@ -212,17 +194,9 @@ void showLink(Element in, string href, string label) {
 /** Whether a board left by a placement has ended the game short of the last line: built into the red zone. */
 bool endsGame(Board after) { return after.finished && after.linesRemaining() > 0; }
 
-string grade(Move m) {
-  if (m.choice == m.best) { return "Best move"; }
-  for (i32 k = 0; k < GRADE_BOUNDS.len(); k++) { if (m.loss < GRADE_BOUNDS[k]) { return GRADE_NAMES[k]; } }
-  return GRADE_NAMES[GRADE_NAMES.len() - 1];
-}
+string grade(Move m) { return gradeFor(m.choice == m.best, m.loss); }
 
-string gradeClass(Move m) {
-  if (m.choice == m.best) { return "great"; }
-  for (i32 k = 0; k < GRADE_BOUNDS.len(); k++) { if (m.loss < GRADE_BOUNDS[k]) { return GRADE_CLASSES[k]; } }
-  return GRADE_CLASSES[GRADE_CLASSES.len() - 1];
-}
+string gradeClass(Move m) { return gradeClassFor(m.choice == m.best, m.loss); }
 
 /** The centre of a placement's cells, in cells: row then column, the middle of a cell at + 0.5. */
 /** `v` out of `whole`, as a percentage for an attribute, to a hundredth of a percent. */
@@ -399,35 +373,10 @@ i32[] nearestOrder(f64[] centres, f64 i, f64 j) {
   return order;
 }
 
-/** The indices of the `k` largest of `v`, largest first — the first, on a tie. */
-i32[] topOf(f32[] v, i32 k) {
-  i32 n = k < v.len() ? k : v.len();
-  i32[] top = i32[].filled(n, 0);
-  bool[] taken = bool[].filled(v.len(), false);
-  for (i32 t = 0; t < n; t++) {
-    i32 best = -1;
-    for (i32 i = 0; i < v.len(); i++) { if (!taken[i] && (best < 0 || v[i] > v[best])) { best = i; } }
-    taken[best] = true;
-    top[t] = best;
-  }
-  return top;
-}
-
 /** Whether the judge has looked ahead from all three of the greedy best, as the hint waits for. */
 bool lookedAtTop(f32[] q, f32[] la) {
   for (i32 x in topOf(q, 3)) { if (!(la[x] > NONE)) { return false; } }
   return true;
-}
-
-/** The best placement by what the judge knows: looking ahead where it has, greedy where it has not. */
-i32 bestOf(f32[] q, f32[] la) {
-  i32 best = 0;
-  for (i32 k = 1; k < q.len(); k++) {
-    f32 vk = la[k] > NONE ? la[k] : q[k];
-    f32 vb = la[best] > NONE ? la[best] : q[best];
-    if (vk > vb) { best = k; }
-  }
-  return best;
 }
 
 /**
@@ -548,46 +497,20 @@ void showKey(Element note, string code) {
 }
 
 /** The lines of `text` that are not empty, added to `into`. */
-void pushLines(Vec<string> into, string text) {
-  string[] parts = splitOn(text, 10 as u8);
-  for (i32 i = 0; i < parts.len(); i++) { if (parts[i].len() > 0) { into.push(parts[i]); } }
-}
-
-/** A number in one of the JSON lines this page and its server write, by key; -1 when it is not there. */
-f64 numberIn(string line, string key) {
-  string k = "\"" + key + "\":";
-  i32 at = line.indexOf(k);
-  if (at < 0) { return 0.0 - 1.0; }
-  u8[] b = line.toBytes();
-  i32 from = at + k.len();
-  i32 to = from;
-  while (to < b.len() && ((b[to] >= 48 && b[to] <= 57) || b[to] == 45 || b[to] == 46)) { to++; }
-  return to > from ? parseNumber(line.slice(from, to)) : 0.0 - 1.0;
-}
-
-/** A string in one of those lines, by key; "" when it is not there. */
-string textIn(string line, string key) {
-  string k = "\"" + key + "\":\"";
-  i32 at = line.indexOf(k);
-  if (at < 0) { return ""; }
-  string rest = line.slice(at + k.len(), line.len());
-  return rest.slice(0, rest.indexOf("\""));
-}
-
-/** How long ago, from milliseconds. */
-string ago(f64 ms) {
-  i32 minutes = (ms / 60000.0) as~ i32;
-  if (minutes < 1) { return "just now"; }
-  if (minutes < 60) { return "\{minutes} min ago"; }
-  if (minutes < 48 * 60) { return "\{minutes / 60} h ago"; }
-  return "\{minutes / (60 * 24)} days ago";
-}
-
 /** A finished game's points lost a piece. */
 f64 lostPer(string row) {
   f64 pieces = numberIn(row, "pieces");
   return pieces > 0.0 ? numberIn(row, "lost") / pieces : 0.0;
 }
+
+/**
+ * The address of a game looked back over (`web/review.wac`): this page's, with a query, so that following it loads the
+ * page afresh rather than only changing its fragment.
+ */
+string reviewLink(string game) { return "./?review#review-" + game; }
+
+/** A whole number too large for `i32`, a time in milliseconds, as its digits. */
+string whole64(f64 v) { return "\{v.round() as~ i64}"; }
 
 /** Whether a line of the history is a match, in a room or against the AI: it has a result, and no verdicts. */
 bool isMatch(string row) { return textIn(row, "how") == "room" || textIn(row, "how") == "ai"; }
@@ -643,18 +566,23 @@ void showHistory(Element summary, Element list, Element more, string[] rows, boo
       who.attr("class", "linklike");
       who.text("who played");
       who.on("click", Listen.none(), (ElementEvent e) => { open(name); });
+      when.appendText(" · ");
+      showLink(when, reviewLink("m-" + name), "review");
       continue;
     }
     if (how == "ai") {
       i32 won = whole(numberIn(row, "won"));
       entry.appendText(" to \{thousands(whole(numberIn(row, "ai")))} · " + (won == 1 ? "won" : (won == 2 ? "drew" : "lost")) + " · \{whole(numberIn(row, "lines"))} lines");
-      entry.append("span").text("against the AI at level \{whole(numberIn(row, "level"))} · " + ago(now - numberIn(row, "end")));
+      Element against = entry.append("span");
+      against.text("against the AI at level \{whole(numberIn(row, "level"))} · " + ago(now - numberIn(row, "end")) + " · ");
+      showLink(against, reviewLink("g-\{whole64(numberIn(row, "start"))}-\{whole(numberIn(row, "seed"))}"), "review");
       continue;
     }
     entry.appendText(" · \{whole(numberIn(row, "lines"))} lines · \{pieces > 0.0 ? whole(100.0 * numberIn(row, "best") / pieces) : 0}% best · −\{thousands(whole(lostPer(row)))} a piece");
     Element when = entry.append("span");
     when.text((how == "cleared" ? "cleared all 130 lines" : (how == "topped" ? "topped out" : (how == "timeout" ? "ran out of time" : "left unfinished")))
-              + " · " + ago(now - numberIn(row, "end")));
+              + " · " + ago(now - numberIn(row, "end")) + " · ");
+    showLink(when, reviewLink("g-\{whole64(numberIn(row, "start"))}-\{whole(numberIn(row, "seed"))}"), "review");
   }
   more.attr("class", games > 5 ? "" : "hidden");
   more.text(all ? "Show fewer" : "Show all \{games}");
@@ -918,11 +846,6 @@ i32 aiChoice(Device d, ValueNet net, Board b, i32 piece) {
 /** Where the judge has asked a worker to look a piece ahead and has no answer yet: below `NONE`, so not a value. */
 static f32 ASKED = -2.0e30;
 
-/** The judge's look a piece ahead from the board `c` a placement leaves: the mean, over the seven next pieces, of the best. */
-f32 lookValue(Device d, ValueNet net, Board c) {
-  return lookahead([c], [0.0 as~ f32], 1, (Board[] bs) => finalScoresOf(d, net, bs, 1))[0];
-}
-
 /**
  * **The model's look ahead, in workers of their own** (the page is built `--spawn modelWorker`): it costs about 47 ms a
  * placement on one core, against 2 for a greedy value, so the page starts two copies of itself to do it, one for the
@@ -1043,6 +966,9 @@ async void askLook(Helper? h, Looks looks, Board c, f32[] into, i32 at, Device d
 }
 
 export async i32 main(Page page) {
+  // A finished game to look back over is another screen altogether (`web/review.wac`), under this page's address.
+  string asked = page.location();
+  if (asked.len() > 7 && asked.slice(0, 7) == "review-") { return await reviewMain(page, STYLE, asked.slice(7, asked.len())); }
   page.title("turbostack coach");
   Element root = page.root();
   root.append("style").text(STYLE);
@@ -1985,6 +1911,10 @@ export async i32 main(Page page) {
   i32 aiAnswer = -1;
   i32 aiCount = 0;
   f64 matchMs = 0.0;
+  // The page's clock when the game began, and the AI's moves in a match, each its placement and when: kept with the
+  // match so it can be played back.
+  f64 startedNow = 0.0;
+  string aiLog = "";
   f64 aiDue = 0.0;
   Vec<i32> youScores = Vec.create();
   Vec<f64> youTimes = Vec.create();
@@ -2323,6 +2253,8 @@ export async i32 main(Page page) {
       reviewing = -1;
       lines = Vec.create();
       started = (await page.sys.clock().nowMillis()).orElse(0 as i64);
+      startedNow = page.now();
+      aiLog = "";
       file = "coach-\{started}-\{seed}.jsonl";
       ps = Placement[]();
       quick.attr("class", "quick");
@@ -2365,7 +2297,7 @@ export async i32 main(Page page) {
           if (numberIn(savedRow, "limit") > 0.0) { lives = numberIn(savedRow, "lives") as~ i32; }
           // Shared already, when it was played: it is not sent again.
           Move resumed = Move(rx, board, colours, pc, rps, rcs, rq, rla, savedChoice, numberIn(savedRow, "ms"), savedHow, false, true, bestK,
-                        numberIn(savedRow, "loss"), numberIn(savedRow, "rank") as~ i32);
+                        numberIn(savedRow, "loss"), numberIn(savedRow, "rank") as~ i32, 0.0 - 1.0);
           moves.push(resumed);
           lost += resumed.loss;
           judgedCount++;
@@ -2554,6 +2486,7 @@ export async i32 main(Page page) {
       }
       if (!aiOver && aiWaiting && aiAnswer >= 0 && aiAnswer < aiAps.len() && matchMs >= aiDue) {
         aiDue += pieceMs(aiLevel);
+        aiLog += (aiLog.len() > 0 ? "," : "") + "\{aiAnswer},\{whole(matchMs)}";
         aiColours = coloured(aiColours, aiAps[aiAnswer], aiPiece);
         aiBoard = aiBoard.after(aiAps[aiAnswer]);
         aiCount++;
@@ -2591,7 +2524,8 @@ export async i32 main(Page page) {
         if (coachServer && sharing && !aiTold) {
           aiTold = true;
           tellAiMatch(origin.ok()!, "{\"start\":\{started},\"seed\":\{gameSeed},\"level\":\{aiLevel},\"won\":\{winner < 0 ? 0 : winner}"
-                      + ",\"score\":\{board.score},\"ai\":\{aiBoard.score},\"lines\":\{board.linesCleared},\"tetrises\":\{board.tetrises},\"pieces\":\{moves.len()}}",
+                      + ",\"score\":\{board.score},\"ai\":\{aiBoard.score},\"lines\":\{board.linesCleared},\"tetrises\":\{board.tetrises},\"pieces\":\{moves.len()}"
+                      + (aiLog.len() < 12000 ? ",\"log\":\"" + aiLog + "\"" : "") + "}",
                       () => { historyAsked = true; });
         }
         quick.attr("class", winner == 1 ? "quick great" : (winner == -1 ? "quick awful" : "quick"));
@@ -3361,7 +3295,8 @@ export async i32 main(Page page) {
             mine.played(number, piece, ps[k].grid, ps[k].row, ps[k].col, roomMs);
           }
         }
-        Move m = Move(roomBase + moves.len() + 1, board, colours, piece, ps, cs, q, la, k, page.now() - shownAt, how, sharing, false, 0, 0.0, 0);
+        Move m = Move(roomBase + moves.len() + 1, board, colours, piece, ps, cs, q, la, k, page.now() - shownAt, how, sharing, false, 0, 0.0, 0,
+                      roomOn ? roomMs : (aiLevel >= 0 ? matchMs : page.now() - startedNow));
         moves.push(m);
         if (pending < 0) { pending = moves.len() - 1; }
         colours = coloured(colours, ps[k], piece);
@@ -3422,13 +3357,23 @@ export async i32 main(Page page) {
       accuracyDd.text(judgedCount == 0 ? "—" : "\{whole(100.0 * (bestCount as f64) / (judgedCount as f64))}%");
       if (over && aiLevel >= 0 && winner != 0) {
         overLine.text((winner == 1 ? "You won the match" : (winner == -1 ? "The AI won the match" : "The match was a draw"))
-                      + ", \{thousands(board.score)} to \{thousands(aiBoard.score)}.");
+                      + ", \{thousands(board.score)} to \{thousands(aiBoard.score)}. ");
+        if (judgedCount > 0) { showLink(overLine, reviewLink("g-\{started}-\{gameSeed}"), "Look back over it"); }
       } else if (over && roomOn && myPlace > 0) {
-        overLine.text("\{ordinal(myPlace)} place in the room, with \{thousands(board.score)}.");
+        overLine.text("\{ordinal(myPlace)} place in the room, with \{thousands(board.score)}. ");
+        // The match's record is named in the history once the server has written it.
+        for (i32 x = historyRows.len() - 1; x >= 1; x--) {
+          string kept = textIn(historyRows[x], "match");
+          if (room.id.len() > 0 && kept.len() > room.id.len() && kept.slice(kept.len() - room.id.len(), kept.len()) == room.id) {
+            showLink(overLine, reviewLink("m-" + kept), "Look back over it");
+            break;
+          }
+        }
       } else if (over) {
         bool cleared = board.linesCleared >= 130;
         overLine.text((cleared ? "Finished all 130 lines" : (outOfTime ? "Out of time" : "Topped out") + " after \{moves.len()} \{moves.len() == 1 ? "piece" : "pieces"}")
-                      + " — final score \{thousands(board.score)}.");
+                      + " — final score \{thousands(board.score)}. ");
+        if (judgedCount > 0) { showLink(overLine, reviewLink("g-\{started}-\{gameSeed}"), "Look back over it"); }
       }
     }
 
@@ -3479,7 +3424,7 @@ export async i32 main(Page page) {
       }
       lines.push("{\"v\":1,\"start\":\{started},\"seed\":\{gameSeed},\"move\":\{m.number},\"piece\":\{m.piece},"
                  + "\"board\":\"\{m.before.compact()}\",\"lines\":\{m.before.linesCleared},\"score\":\{m.before.score},"
-                 + "\"choice\":\{m.choice},\"best\":\{m.best},\"ms\":\{whole(m.ms)},\{m.how},\"q\":[\{qs}],\"la\":[\{las}]}");
+                 + "\"choice\":\{m.choice},\"best\":\{m.best},\"ms\":\{whole(m.ms)},\"t\":\{whole(m.at)},\{m.how},\"q\":[\{qs}],\"la\":[\{las}]}");
       if (coachServer && m.shared && sharing) {
         shareMove(origin.ok()!, lines.get(lines.len() - 1), (i32 status) => {
           if (status == 204) { sharedCount++; }
