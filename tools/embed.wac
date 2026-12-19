@@ -1,5 +1,5 @@
 // A file as a wac module: its bytes in base64, answered by a function of the given name — so a page can carry a
-// model's weights in itself and work opened from a file, with no site to fetch them from (`web/coach.wac`).
+// model's weights in itself and work opened from a file, with no site to fetch them from (`web/game.wac`).
 //
 //     wac run --allow-read --allow-write tools/embed.wac <file> <out.wac> <function>
 

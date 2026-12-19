@@ -1,5 +1,5 @@
 // The page host doesn't expose the browser's one-shot install event to WAC.
-// Listen before the first frame; the control lives inside the coach's Settings view.
+// Listen before the first frame; the control lives inside the game's Settings view.
 function installed() {
   document.documentElement.classList.add('installed');
   offerInstall(null);

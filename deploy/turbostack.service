@@ -1,0 +1,32 @@
+# TurboStack's server, run by systemd from the current release (deploy/deploy.sh puts it in /opt/turbostack/current).
+# Its data is /var/lib/turbostack, which only it can read; Caddy in front of it is the only way in.
+[Unit]
+Description=TurboStack server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=turbostack
+Group=turbostack
+WorkingDirectory=/opt/turbostack/current
+Environment=PORT=8080 BIND=127.0.0.1 DATA_DIR=/var/lib/turbostack
+# ORIGIN, and any limits changed from the server's defaults (server/server.wac).
+EnvironmentFile=/etc/turbostack/turbostack.env
+ExecStart=/usr/bin/node bin/wac app-run ./turbostack-server index.html about.html watch.html
+Restart=on-failure
+RestartSec=2
+StateDirectory=turbostack
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

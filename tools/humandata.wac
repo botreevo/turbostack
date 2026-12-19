@@ -1,9 +1,9 @@
-// A person's recorded games — from the old TypeScript frontend (turbostack-game) or the coach page — as positions this
+// A person's recorded games — from the old TypeScript frontend (turbostack-game) or the game page — as positions this
 // project can read.
 //
 //     wac run --allow-read --allow-write tools/humandata.wac <out.txt> <turbostack-data-*.json.gz | *.jsonl>...
 //
-// A `.jsonl` file is the coach page's export (`web/coach.wac`): one move a line, already matched (`choice`), its game
+// A `.jsonl` file is the game page's export (`web/game.wac`): one move a line, already matched (`choice`), its game
 // the line's `start` and `seed`, its time `ms`. Its `q` must have one value a placement of `board.placements(piece)`,
 // or the line is left out and counted: the page and these rules disagree.
 //
@@ -111,7 +111,7 @@ export async i32 main(Sys sys) {
   Map<string, i32> leftBy = Map.create(hashString, stringEq);
   f64 lastTime = -1.0;
   for (i32 f = 1; f < a.len(); f++) {
-    // The coach page's export (`web/coach.wac`): JSON lines, one a move, already matched to its placement.
+    // The game page's export (`web/game.wac`): JSON lines, one a move, already matched to its placement.
     if (a[f].len() > 6 && a[f].slice(a[f].len() - 6, a[f].len()) == ".jsonl") {
       Map<string, i32> gameOf = Map.create(hashString, stringEq);
       i32 count = 0;
@@ -149,7 +149,7 @@ export async i32 main(Sys sys) {
         i32 ms = (mv.member("ms")?.number() ?? -1.0) as~ i32;
         line.push("\{ms} \{piece} \{choice} \{places} \{from.linesCleared} 130 \{from.score} 0 \{from.compact()}");
       }
-      sys.log("\{a[f]}: \{count} coach moves");
+      sys.log("\{a[f]}: \{count} game page moves");
       continue;
     }
     u8[] gz = (await sys.readFile(a[f])).orElse(u8[]());

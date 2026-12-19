@@ -1,5 +1,5 @@
-// What the coach's pages draw with: the board's colours and its pixels, and a match's scores over its time. Shared by
-// the coach (`web/coach.wac`) and the page a room is watched on (`web/watch.wac`).
+// What the game's pages draw with: the board's colours and its pixels, and a match's scores over its time. Shared by
+// the game (`web/game.wac`) and the page a room is watched on (`web/watch.wac`).
 
 import { Element } from "web";
 import { Vec } from "core";

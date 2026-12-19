@@ -1,13 +1,13 @@
-// The coach's server: it serves the coach page and, for players who choose to share them, keeps the moves they play,
+// TurboStack's server: it serves the game's page and, for players who choose to share them, keeps the moves they play,
 // for fitting models of how people play.
 //
-//     wac run --allow-read --allow-write --allow-net --allow-env server/coach.wac <coach.html> [about.html]
+//     wac run --allow-read --allow-write --allow-net --allow-env server/server.wac <index.html> [about.html]
 //
 // Configured by the environment (`deploy/README.md` says how it runs in production, behind Caddy):
 //
 // - `PORT` (8080) and `BIND` (127.0.0.1): where it listens. Behind a reverse proxy it listens on loopback only.
 // - `DATA_DIR` (`data`): where shared moves are kept.
-// - `ORIGIN`, such as `https://coach.example.org`: the site's own origin. When set, a POST whose `Origin` is anything
+// - `ORIGIN`, such as `https://turbostack.example.org`: the site's own origin. When set, a POST whose `Origin` is anything
 //   else is refused.
 // - `TRUST_PROXY` (0): 1 when the server is reachable only through a reverse proxy that is not on loopback (one in
 //   another container), so that its `X-Forwarded-For` names each visitor for the per-address limits.
@@ -17,11 +17,11 @@
 // - `MAX_TOTAL_MB` (10240) and `MAX_PLAYER_MB` (20): how much it keeps in all and for one player.
 //
 // **Nothing is kept unless the player makes an account.** An account is anonymous: a random 128-bit key in a cookie
-// (`coach_id`: HttpOnly, Secure, SameSite=Strict), shown to the player as their **account key**. There are no emails or
+// (`turbostack_id`: HttpOnly, Secure, SameSite=Strict), shown to the player as their **account key**. There are no emails or
 // passwords; the key is all the server knows of a player, besides the nickname they may give themselves, which is how
 // whoever runs the server tells accounts apart (it is in `profile.json` and in the log). It is
 // pseudonymous, not anonymous — the moves of one account are linked — so the page and the about page say so. With an
-// account, the moves a player makes are shared to help train the coach, their game is saved move by move and resumed on
+// account, the moves a player makes are shared to help train the AI, their game is saved move by move and resumed on
 // any device, and the games they finish (or leave) make up their history.
 //
 // **Another device joins an account** with the key itself, or with a **link code** that a signed-in device asks for
@@ -39,7 +39,7 @@
 // in `DATA_DIR/deleted/`, so another browser still holding the key is told it is gone (403), and the key cannot be
 // taken up again.
 //
-// **Every state-changing request is a POST with an `x-coach: 1` header**, which a page on another site cannot send
+// **Every state-changing request is a POST with an `x-turbostack: 1` header**, which a page on another site cannot send
 // without a CORS preflight this server never grants; with `ORIGIN` set, the `Origin` header must match too. Cookies are
 // SameSite=Strict besides.
 //
@@ -321,7 +321,14 @@ string shownCode(string id) {
 }
 
 /** A code's name on disk: a hash of it, so the disk does not hold the code itself. */
-string hashed(string id) { return hex(sha256(("turbostack coach " + id).toBytes())).slice(0, 32); }
+string hashed(string id) { return hex(sha256(joinedBytes(LEGACY_SALT, id.toBytes()))).slice(0, 32); }
+
+u8[] joinedBytes(const u8[] a, const u8[] b) {
+  u8[] out = u8[].filled(a.len() + b.len(), 0);
+  out.copyFrom(a, 0, 0, a.len());
+  out.copyFrom(b, 0, a.len(), b.len());
+  return out;
+}
 
 /** The account a key's hash stands for now: its own, or the one it was merged into, followed as far as it goes. */
 string accountOf(Config c, string h) {
@@ -348,20 +355,60 @@ string header(Request r, string name) {
   return "";
 }
 
-/** This browser's code from its cookie, or "". */
-string cookieId(Request r) {
+// ── Names from before the rename ───────────────────────────────────────────────────────────────────────────────────
+//
+// The site's earlier name is still in three things a deployed server cannot change by itself, so they are kept here,
+// spelled out as bytes, and nowhere else:
+//
+//   - **the salt of an account's directory name** (`hashed`). The disk holds only the hash of each key, so a new salt
+//     would orphan every account: no key would find its directory again. It is a constant, never to change.
+//   - **the cookie that held the key** until the rename. A browser that still sends it is moved to `ID_COOKIE` on its
+//     next request (`movedCookie`). Its Max-Age was a year, so a year after the rename this can go.
+//   - **the header POSTs carried** until the rename, accepted from a page loaded before it and still open.
+
+/** "turbostack " and the old name and a space: the salt every account's directory name has always been hashed with. */
+static u8[] LEGACY_SALT = [0x74, 0x75, 0x72, 0x62, 0x6f, 0x73, 0x74, 0x61, 0x63, 0x6b, 0x20, 0x63, 0x6f, 0x61, 0x63, 0x68, 0x20];
+/** The old name of the key's cookie and of the POST guard header, as bytes for the same reason. */
+static u8[] LEGACY_NAME = [0x63, 0x6f, 0x61, 0x63, 0x68];
+string legacyCookie() { return string.fromBytes(LEGACY_NAME) + "_id"; }
+string legacyHeader() { return "x-" + string.fromBytes(LEGACY_NAME); }
+
+static string ID_COOKIE = "turbostack_id";
+
+/** A cookie's value by name, or "". */
+string cookieNamed(Request r, string name) {
   string rest = header(r, "cookie");
+  string want = name + "=";
   while (rest.len() > 0) {
     i32 semi = rest.indexOf(";");
     string pair = trim(semi < 0 ? rest : rest.slice(0, semi));
     rest = semi < 0 ? "" : rest.slice(semi + 1, rest.len());
-    if (startsWith(pair, "coach_id=")) { return normalCode(pair.slice(9, pair.len())); }
+    if (startsWith(pair, want)) { return normalCode(pair.slice(want.len(), pair.len())); }
   }
   return "";
 }
 
+/** This browser's code from its cookie, or "". */
+string cookieId(Request r) {
+  string id = cookieNamed(r, ID_COOKIE);
+  return id.len() > 0 ? id : cookieNamed(r, legacyCookie());
+}
+
 string setId(string id, i64 maxAge) {
-  return "Set-Cookie: coach_id=\{id}; Path=/; Max-Age=\{maxAge}; HttpOnly; Secure; SameSite=Strict";
+  return "Set-Cookie: \{ID_COOKIE}=\{id}; Path=/; Max-Age=\{maxAge}; HttpOnly; Secure; SameSite=Strict";
+}
+
+/**
+ * The cookie headers that move a browser from the old cookie to `ID_COOKIE`: the key under its new name, and the old one
+ * cleared. None when the browser holds no old cookie, or when the response already says what the key is.
+ */
+string[] movedCookie(Request r, Response res) {
+  string old = cookieNamed(r, legacyCookie());
+  if (old.len() == 0) { return string[](); }
+  for (string h in res.headers) { if (startsWith(h, "Set-Cookie: \{ID_COOKIE}=")) { return ["Set-Cookie: \{legacyCookie()}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"]; } }
+  string[] out = ["Set-Cookie: \{legacyCookie()}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"];
+  if (cookieNamed(r, ID_COOKIE).len() == 0) { out = [setId(old, ID_SECONDS), out[0]]; }
+  return out;
 }
 
 /** The code a request names in its body (`{"code": …}`), else this browser's; "" when neither is one. */
@@ -481,6 +528,7 @@ Response empty(string[] headers) { return Response(204, "text/plain; charset=utf
 string reason(i32 status) {
   if (status == 200) { return "OK"; }
   if (status == 204) { return "No Content"; }
+  if (status == 301) { return "Moved Permanently"; }
   if (status == 400) { return "Bad Request"; }
   if (status == 403) { return "Forbidden"; }
   if (status == 404) { return "Not Found"; }
@@ -492,6 +540,12 @@ string reason(i32 status) {
   if (status == 500) { return "Internal Server Error"; }
   if (status == 503) { return "Service Unavailable"; }
   return "Error";
+}
+
+string[] withHeader(string[] hs, string h) {
+  string[] out = string[].filled(hs.len() + 1, h);
+  for (i32 i = 0; i < hs.len(); i++) { out[i] = hs[i]; }
+  return out;
 }
 
 u8[] written(Response r) {
@@ -1305,7 +1359,7 @@ async void roomUpgrade(Sys sys, Config c, Request r, Socket sock) {
   bool ours = c.origin.len() > 0 ? origin == c.origin : (origin.len() == 0 || origin == "http://" + host || origin == "https://" + host);
   string key = header(r, "sec-websocket-key");
   string code = normalRoom(r.path.slice(10, r.path.len()));
-  if (!ours) { status = 403; refusal = "Only the coach page may open a room."; }
+  if (!ours) { status = 403; refusal = "Only TurboStack's page may open a room."; }
   else if (!take(c, "join " + r.address, JOIN_RATE, JOIN_BURST, now)) { status = 429; refusal = "Too many rooms tried: wait a minute."; }
   else if (!validKey(key) || header(r, "sec-websocket-version") != "13") { status = 400; refusal = "Not a WebSocket handshake."; }
   else if (code.len() == 0 || !c.rooms.has(code)) { status = 404; refusal = "There is no such room."; }
@@ -1606,9 +1660,9 @@ async Response aiMatch(Sys sys, Config c, Request r, string id, i64 now) {
 
 // ── Routes ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** Whether a POST came from this site's own page: its `x-coach` header, and its `Origin` when the server knows its own. */
+/** Whether a POST came from this site's own page: its `x-turbostack` header, and its `Origin` when the server knows its own. */
 bool fromPage(Config c, Request r) {
-  if (header(r, "x-coach") != "1") { return false; }
+  if (header(r, "x-turbostack") != "1" && header(r, legacyHeader()) != "1") { return false; }
   string origin = header(r, "origin");
   if (c.origin.len() > 0 && origin.len() > 0 && origin != c.origin) { return false; }
   string site = header(r, "sec-fetch-site");
@@ -1619,7 +1673,7 @@ async Response handle(Sys sys, Config c, Request r) {
   i64 now = (await sys.clock().nowMillis()).unwrap();
   if (now - c.swept[0] > DAY_MS) { await sweep(sys, c, now); }
   if (r.method == "GET" || r.method == "HEAD") {
-    // Only the four public install assets beside coach.html. No general file serving.
+    // Only the four public install assets beside the page. No general file serving.
     if (r.path == "/manifest.webmanifest" || r.path == "/stack-192.png" ||
         r.path == "/stack-512.png" || r.path == "/stack-maskable.png") {
       auto asset = await sys.files().readFile(c.assets + r.path.slice(1, r.path.len()));
@@ -1628,7 +1682,10 @@ async Response handle(Sys sys, Config c, Request r) {
         return Response(200, mime, asset.ok()!, string[]());
       }
     }
-    if (r.path == "/" || r.path == "/coach.html") { return Response(200, "text/html; charset=utf-8", c.page, string[]()); }
+    if (r.path == "/") { return Response(200, "text/html; charset=utf-8", c.page, string[]()); }
+    // The page's old address, which installed apps still open and old links still name: sent to the front door. A
+    // browser keeps the address's fragment across a redirect, so a room's invitation still lands in the room.
+    if (r.path == "/coach.html") { return Response(301, "text/plain; charset=utf-8", "Moved to /.".toBytes(), ["Location: /"]); }
     if ((r.path == "/about" || r.path == "/about.html") && c.about.len() > 0) {
       return Response(200, "text/html; charset=utf-8", c.about, string[]());
     }
@@ -1660,7 +1717,7 @@ async Response handle(Sys sys, Config c, Request r) {
   }
   if (r.method != "POST") { return text(405, "GET or POST."); }
   if (!startsWith(r.path, "/api/")) { return text(404, "Not found."); }
-  if (!fromPage(c, r)) { return text(403, "Only the coach page may ask that."); }
+  if (!fromPage(c, r)) { return text(403, "Only TurboStack's page may ask that."); }
   if (!take(c, "address " + r.address, ADDRESS_RATE, ADDRESS_BURST, now)) { return text(429, "Too many requests."); }
   if (r.path == "/api/move") { return await move(sys, c, r, now); }
   if (r.path == "/api/share") {
@@ -1795,8 +1852,8 @@ async Result<Request, i32> readRequest(Sys sys, Socket sock, i64 deadline, bool 
 async string whoseLog(Sys sys, Config c, Request r, Response res) {
   string id = cookieId(r);
   for (string h in res.headers) {
-    if (startsWith(h, "Set-Cookie: coach_id=")) {
-      string rest = h.slice(21, h.len());
+    if (startsWith(h, "Set-Cookie: \{ID_COOKIE}=")) {
+      string rest = h.slice(("Set-Cookie: \{ID_COOKIE}=").len(), h.len());
       i32 semi = rest.indexOf(";");
       id = normalCode(semi < 0 ? rest : rest.slice(0, semi));
     }
@@ -1821,6 +1878,7 @@ async void connection(Sys sys, Config c, Socket sock) {
       return;
     }
     Response res = await handle(sys, c, r);
+    for (string h in movedCookie(r, res)) { res.headers = withHeader(res.headers, h); }
     if (r.method == "HEAD") { res.body = u8[](); }
     await sock.send(written(res));
     sys.stderr().write("\{res.status} \{r.method} \{r.path}\{await whoseLog(sys, c, r, res)}\n".toBytes());
@@ -1840,12 +1898,12 @@ async string env(Sys sys, string name, string otherwise) {
 export async i32 main(Sys sys) {
   string[] args = sys.args();
   if (args.len() < 1 || args.len() > 3) {
-    sys.stderr().write("usage: coach.wac <coach.html> [about.html] [watch.html]\n".toBytes());
+    sys.stderr().write("usage: server.wac <index.html> [about.html] [watch.html]\n".toBytes());
     return 2;
   }
   auto page = await sys.files().readFile(args[0]);
   if (page.isErr()) {
-    sys.stderr().write("coach.wac: cannot read \{args[0]}\n".toBytes());
+    sys.stderr().write("server.wac: cannot read \{args[0]}\n".toBytes());
     return 1;
   }
   u8[] about = args.len() > 1 ? (await sys.files().readFile(args[1])).orElse(u8[]()) : u8[]();
@@ -1855,7 +1913,7 @@ export async i32 main(Sys sys) {
   i64 totalMb = parseWhole(await env(sys, "MAX_TOTAL_MB", "10240"));
   i64 playerMb = parseWhole(await env(sys, "MAX_PLAYER_MB", "20"));
   if (port < 0 as i64 || port > 65535 as i64 || days < 1 as i64 || totalMb < 1 as i64 || playerMb < 1 as i64) {
-    sys.stderr().write("coach.wac: PORT, RETENTION_DAYS, MAX_TOTAL_MB and MAX_PLAYER_MB are whole numbers\n".toBytes());
+    sys.stderr().write("server.wac: PORT, RETENTION_DAYS, MAX_TOTAL_MB and MAX_PLAYER_MB are whole numbers\n".toBytes());
     return 2;
   }
   string origin = await env(sys, "ORIGIN", "");
@@ -1875,7 +1933,7 @@ export async i32 main(Sys sys) {
   if (made.isOk()) { made = await sys.files().mkdir(c.dataDir + "/deleted", true); }
   if (made.isOk()) { made = await sys.files().mkdir(c.dataDir + "/matches", true); }
   if (made.isErr()) {
-    sys.stderr().write("coach.wac: cannot make \{c.dataDir}/players\n".toBytes());
+    sys.stderr().write("server.wac: cannot make \{c.dataDir}/players\n".toBytes());
     return 1;
   }
   auto mergedNames = await sys.files().readDir(c.dataDir + "/merged");
@@ -1889,10 +1947,10 @@ export async i32 main(Sys sys) {
   string bind = await env(sys, "BIND", "127.0.0.1");
   auto bound = await sys.net().listen(bind, port as~ i32);
   if (bound.isErr()) {
-    sys.stderr().write("coach.wac: cannot listen on \{bind}:\{port}: \{bound.err()!}\n".toBytes());
+    sys.stderr().write("server.wac: cannot listen on \{bind}:\{port}: \{bound.err()!}\n".toBytes());
     return 1;
   }
-  sys.stderr().write("coach.wac: listening on \{bind}:\{bound.ok()!.port}, \{c.total[0] / mb} MB kept in \{c.dataDir}\n".toBytes());
+  sys.stderr().write("server.wac: listening on \{bind}:\{bound.ok()!.port}, \{c.total[0] / mb} MB kept in \{c.dataDir}\n".toBytes());
   // Not awaited: the rooms' clock runs beside the connections.
   ticker(sys, c);
   while (true) {

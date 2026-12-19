@@ -1,8 +1,8 @@
 // A room, watched: every player's board side by side, who leads whom and by how much, and the places as they are
 // won. Made for a television across the room from the players — nothing to click, type sized by the screen, and
-// laid out for a screen wider than it is tall — but it is an ordinary page, at `/watch#<code>` on the coach's server.
+// laid out for a screen wider than it is tall — but it is an ordinary page, at `/watch#<code>` on TurboStack's server.
 //
-// It opens the room's socket as the coach does (`web/coach.wac`) and asks only to watch, so it takes no seat and is
+// It opens the room's socket as the game does (`web/game.wac`) and asks only to watch, so it takes no seat and is
 // told no pieces: what it shows is what the referee tells everyone (`web/room.wac` keeps it). A connection lost is
 // opened again every two seconds, and the room is told again from the top. With no code in the address it asks for
 // one.
@@ -157,7 +157,7 @@ export async i32 main(Page page) {
 
   Result<Site, string> site = await Site.of(page.sys);
   string address = site.isOk() ? site.ok()!.address : "";
-  // The coach's address, for the invitation: this page's without its own name, its query or its fragment.
+  // The game's address, for the invitation: this page's without its own name, its query or its fragment.
   string home = address;
   for (string cut in ["#", "?"]) { if (home.indexOf(cut) >= 0) { home = home.slice(0, home.indexOf(cut)); } }
   if (home.len() >= 10 && home.slice(home.len() - 10, home.len()) == "watch.html") { home = home.slice(0, home.len() - 10); }
@@ -246,7 +246,7 @@ export async i32 main(Page page) {
       lobbyHow.text("");
       lobbyHow.appendText("To play, open ");
       lobbyHow.append("b").text("\{shownHome}#room-\{code}");
-      lobbyHow.appendText(", or choose Room in the coach's menu and enter");
+      lobbyHow.appendText(", or choose Room in the game's menu and enter");
       lobbyCode.text(code);
       string who = "";
       for (i32 i = 0; i < room.seats.len(); i++) {

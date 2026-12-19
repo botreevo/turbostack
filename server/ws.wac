@@ -1,4 +1,4 @@
-// WebSockets, as far as the coach's server speaks them (RFC 6455): the handshake's answer, frames written, and the
+// WebSockets, as far as TurboStack's server speaks them (RFC 6455): the handshake's answer, frames written, and the
 // frames a browser sends read back.
 //
 // **Small on purpose.** A room's messages are a line of JSON each, so a frame is at most `max` bytes of payload and a

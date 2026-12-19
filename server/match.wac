@@ -1,6 +1,6 @@
 // A room's match, refereed: everyone on the same pieces, each on a board of their own, placed one by one.
 //
-// **The race** is the coach's match against the AI (`web/coach.wac`), with people in the AI's place and any number of
+// **The race** is the game's match against the AI (`web/game.wac`), with people in the AI's place and any number of
 // them. A lead is measured in time, at the leader's average pace over the match: the gap in points over the points a
 // second the leader has scored, each score counting a tetris more. **First place goes to whoever leads the next player
 // by `LEAD_MS` and keeps that for `HOLD_MS`**; they stop there, and the same is asked of the two best of those left,

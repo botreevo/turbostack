@@ -1,4 +1,4 @@
-// The JSON lines the coach's pages and its server write, read by key without parsing them whole.
+// The JSON lines the game's pages and its server write, read by key without parsing them whole.
 
 import { Vec } from "core";
 import { parseNumber, splitOn } from "../src/text.wac";

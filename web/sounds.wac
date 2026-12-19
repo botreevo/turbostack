@@ -1,4 +1,4 @@
-// The coach's sounds and its music, made here sample by sample: no recordings, nothing fetched. Each function answers
+// The game's sounds and its music, made here sample by sample: no recordings, nothing fetched. Each function answers
 // one channel at `RATE` samples a second, from -1 to 1, for `Page.sound`.
 //
 // **The sounds say what happened**: a thud when a piece lands, a rising run when lines clear (a bright one for a

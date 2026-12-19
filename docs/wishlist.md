@@ -2,9 +2,9 @@
 
 Ideas worth doing, not yet started. Each says what it is for and what it builds on.
 
-## Coaching from the player model
+## Feedback from the player model
 
-The coach judges every move but nothing in it learns from the player yet. The player model (`src/human.wac`,
+The game judges every move but nothing in it learns from the player yet. The player model (`src/human.wac`,
 `docs/humanfit.md`) does, offline: a softmax over placements from the network's values and 14 features, fitted by
 Newton's method. It means something after about 500 moves and levels off near 2,000, and it fits in 16 ms at 500
 moves and 131 ms at 2,000 in wasm, so all of this can run on the player's device.

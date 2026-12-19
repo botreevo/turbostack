@@ -3,15 +3,15 @@
 [turbostack](https://github.com/voltrevo/turbostack) — a stacking AI for NES-style Tetris — rewritten in wac, and a
 model that learned to play it from nothing.
 
-**Watch it play:** the pages site puts the self-taught model and turbostack's original side by side on the same pieces
-(`web/play.wac`, `sh tools/site.sh`).
+**Watch it play:** the pages site's `duel.html` puts the self-taught model and turbostack's original side by side on the
+same pieces (`web/play.wac`, `sh tools/site.sh`).
 
-**Play it yourself:** the coach (`web/coach.wac`, `coach.html` on the same site) judges every move you make with the
+**Play it yourself:** the game (`web/game.wac`, the site's front page) judges every move you make with the
 dist5 model (from turbostack-gen) looking one piece ahead — where it ranks, the points it expects it to cost, and the
 move it would have made — and keeps your moves in the browser for exporting. Served by its own server
-(`server/coach.wac`), a player can make an anonymous account: no email or password, just a random key in the browser,
+(`server/server.wac`), a player can make an anonymous account: no email or password, just a random key in the browser,
 with a nickname if they like, link codes to carry the account and the game in progress to another device, a history of
-finished games, and their moves shared to help train the coach. It also runs rooms: a match among up to eight
+finished games, and their moves shared to help train the AI. It also runs rooms: a match among up to eight
 players by invitation link, everyone on the same pieces, refereed by the server, with a page for watching one on a
 television (`web/watch.wac`). Off by default, and they can download or delete it all. `deploy/README.md` says how it is hosted.
 

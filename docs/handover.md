@@ -107,7 +107,7 @@ Other branches (code that isn't on master):
 | `preview` | bf2104d | next-piece preview: the network with a piece input, and the pair search (`tools/preview.wac`) |
 | `risk` | 2c46d47 | risk-averse ways to combine the 7 pieces (min, sd, worst-3): all worse than the mean |
 | `pages` | 4a56427 | the built duel site |
-| `amp` | 23d7252 | **not this session's work**: "Coach" commits from another agent (Amp). Leave it alone unless asked |
+| `amp` | 23d7252 | **not this session's work**: feedback-page commits from another agent (Amp). Leave it alone unless asked |
 
 Not committed (lost with the old container, and minor): `tools/pv-diag.wac`, a preview diagnostic.
 

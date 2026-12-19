@@ -1,9 +1,9 @@
-// How long the coach's timer gives a piece at each NES level: measured from the model's own games, as an average, not
+// How long the game's timer gives a piece at each NES level: measured from the model's own games, as an average, not
 // emulated move by move.
 //
 //     wac run --allow-read tools/cycle.wac <dual weights> <from> <to>
 //
-// Plays the games of seeds `from` to `to` (130 lines each) as the coach's judge plays, the dual network with one piece
+// Plays the games of seeds `from` to `to` (130 lines each) as the game's judge plays, the dual network with one piece
 // of lookahead from its three best, and averages over every piece:
 //
 // - **the fall**: the rows the piece's lowest cell drops from where the NES spawns it (row 1 of the 20 rows, row 0 for
@@ -14,7 +14,7 @@
 //   NES's frame counter).
 //
 // It prints those averages, then each level's cycle — the fall at that level's frames a row, plus the delay and the
-// pause, which are the same at every level — in frames and seconds, for `web/coach.wac`'s timer.
+// pause, which are the same at every level — in frames and seconds, for `web/game.wac`'s timer.
 
 import { Sys } from "std";
 import { Device, loadWeights } from "tensor";

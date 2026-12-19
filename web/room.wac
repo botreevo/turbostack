@@ -1,5 +1,5 @@
 // A room as a browser sees it: what the server's referee (`server/match.wac`) says, kept — who is in it, each
-// player's board, the match's clock, who leads and who has been placed. The coach plays in one (`web/coach.wac`) and
+// player's board, the match's clock, who leads and who has been placed. The game plays in one (`web/game.wac`) and
 // the watch page shows one (`web/watch.wac`); both hear the same lines, and keep them here.
 //
 // The server says each move as the piece and where it went, so every board here is replayed by the rules

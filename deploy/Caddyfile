@@ -1,7 +1,7 @@
-# The coach's site: TLS (Caddy gets and renews the certificate itself), compression, and everything passed to the
+# TurboStack's site: TLS (Caddy gets and renews the certificate itself), compression, and everything passed to the
 # server on loopback. No access log is written — Caddy keeps none unless asked — so no visitor's address is kept.
-# deploy/setup.sh writes this to /etc/caddy/Caddyfile with the domain in place of COACH_DOMAIN.
-COACH_DOMAIN {
+# deploy/setup.sh writes this to /etc/caddy/Caddyfile with the domain in place of SITE_DOMAIN.
+SITE_DOMAIN {
 	encode zstd gzip
 	request_body {
 		max_size 64KB

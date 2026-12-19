@@ -1,0 +1,9 @@
+# A copy of TurboStack's data, kept 14 days: what a deleted player's moves outlive by at most that long, as the about
+# page says. Run daily by turbostack-backup.timer.
+[Unit]
+Description=Back up TurboStack's data
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/bin/sh -c 'mkdir -p /var/backups/turbostack && tar -czf /var/backups/turbostack/turbostack-$(date +%%F).tar.gz -C /var/lib turbostack && find /var/backups/turbostack -name "turbostack-*.tar.gz" -mtime +13 -delete'

@@ -1,5 +1,5 @@
 [Unit]
-Description=Back up the coach's data daily
+Description=Back up TurboStack's data daily
 
 [Timer]
 OnCalendar=*-*-* 03:17:00
