@@ -1,4 +1,4 @@
-// What the coach's judge goes by, shared by the page you play on (`web/coach.wac`) and the one a finished game is
+// What the game's judge goes by, shared by the page you play on (`web/game.wac`) and the one a finished game is
 // looked back over on (`web/review.wac`): the grades, and the look a piece ahead.
 
 import { Device } from "tensor";

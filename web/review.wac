@@ -1,7 +1,7 @@
 // A finished game, looked back over: every move stepped through or played back, with what the model made of each,
 // the moves that cost the most, and in a match the other boards as they stood at the same moment.
 //
-// Opened inside the coach. Direct links can also name a saved game or a match.
+// Opened inside the game. Direct links can also name a saved game or a match.
 //
 // - `#review-g-<start>-<seed>`: a game played alone or against the AI. Its moves are the lines kept as it was played —
 //   the position, the placement, and the model's value of every placement — asked of the server
@@ -288,9 +288,9 @@ Element stat(Element parent, string label) {
   return row.append("dd");
 }
 
-/** The review of the game the address names, `where` after its `review-`; `style` is the coach's own. */
+/** The review of the game the address names, `where` after its `review-`; `style` is the game's own. */
 export async i32 reviewMain(Page page, string style, string where) {
-  page.title("turbostack coach · a game looked back over");
+  page.title("TurboStack · a game looked back over");
   Element root = page.root();
   Element sheet = root.append("style");
   sheet.text(style + STYLE);
@@ -460,7 +460,7 @@ export async i32 reviewMain(Page page, string style, string where) {
       if (got.isOk() && got.ok()!.status == 200) { pushLines(rows, got.ok()!.text()); }
     }
     // Without an account, or for a game from before there was one, this browser's own copy.
-    if (rows.len() == 0) { pushLines(rows, string.fromBytes((await page.sys.readFile("coach-" + name + ".jsonl")).orElse(u8[]()))); }
+    if (rows.len() == 0) { pushLines(rows, string.fromBytes((await page.sys.readFile("turbostack-" + name + ".jsonl")).orElse(u8[]()))); }
     string aiLog = "";
     for (i32 i = 0; i < rows.len(); i++) { if (rows.get(i).indexOf("{\"ai\":\"") == 0) { aiLog = textIn(rows.get(i), "ai"); } }
     Side mine = sideOfLines(rows, "You");

@@ -4,7 +4,7 @@
 //
 //     wac run --allow-read tools/roomplay.wac <dual.weights> <seed> <slips per hundred> <pieces> <slip seed>
 //
-// It plays greedily by head 0, as the coach's first estimate does, and `slips per hundred` of its moves are instead
+// It plays greedily by head 0, as the game's first estimate does, and `slips per hundred` of its moves are instead
 // a placement picked at random, so two of them make a race; a match has no end in lines, so the board is told 130
 // remain before every piece, as the referee tells it (`server/match.wac`).
 

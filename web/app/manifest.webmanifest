@@ -1,8 +1,8 @@
 {
-  "id": "./coach.html",
+  "id": "./",
   "name": "TurboStack",
   "short_name": "TurboStack",
-  "start_url": "./coach.html",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "background_color": "#ede4cd",

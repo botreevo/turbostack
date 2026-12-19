@@ -1,6 +1,6 @@
 # A player model: how likely one person is to find the engine's move
 
-The coach wants to aim drills at positions where the engine knows a better move than the player sees. For that it
+The game wants to aim drills at positions where the engine knows a better move than the player sees. For that it
 needs, for any position, the chance that *this* player makes each placement, fitted on their own device from a small
 amount of their play, with nothing of any one person's play built in.
 
@@ -32,7 +32,7 @@ log-likelihood is concave in (β, w); Newton's method with step halving fits it,
 ## The data
 
 `tools/humandata.wac` reads exports of games played in turbostack's original frontend (gzipped JSON, read with wac's
-own `gzip` and `json` packages) and the coach page's JSON lines, and matches every recorded move to exactly one
+own `gzip` and `json` packages) and the game page's JSON lines, and matches every recorded move to exactly one
 placement of `board.placements(piece)`. Moves recorded twice are dropped; moves are linked to the move that left their
 board, since some exports store them out of time order. The old frontend picked the placement whose cells' centre was
 nearest the mouse; `tools/humanfit.wac` leaves out of every model's choices any placement that shares its centre with

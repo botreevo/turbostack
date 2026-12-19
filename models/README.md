@@ -13,6 +13,6 @@
   1–200, against `self-taught-dual.weights`' 28,590 (−440 ± 383 game by game).
 - `dist5.weights` — a `dual` network from [botreevo/turbostack-gen](https://github.com/botreevo/turbostack-gen)
   (`weights/dist5.weights` at `cf579dd`): `self-taught-dual.weights` (v10) refined by five rounds of labelling positions
-  with deeper search and fitting to the labels, still with no human games. With one piece of lookahead, as the coach
+  with deeper search and fitting to the labels, still with no human games. With one piece of lookahead, as the game
   judges, it scores 29,650 ± 122 on games 1–1,000 (v10: 28,039 ± 147 on the same games); searching two pieces ahead
-  (`deep=4` there), 30,355 ± 94 on games 1–1,600, at about 35 s a game. The coach (`web/coach.wac`) judges with it.
+  (`deep=4` there), 30,355 ± 94 on games 1–1,600, at about 35 s a game. The game (`web/game.wac`) judges with it.

@@ -1,4 +1,4 @@
-// The coach: you play, and the self-taught model says what it makes of every move — how it ranks among the placements
+// TurboStack: you play, and the self-taught model says what it makes of every move — how it ranks among the placements
 // the piece had, how many points it expects it to cost against the move it would have made, and which move that was.
 //
 // Built by `sh tools/site.sh`, which first writes the model's weights into `web/dualweights.wac` (`tools/embed.wac`):
@@ -53,7 +53,7 @@
 // would not come back with it; its moves are still kept, and shared, marked with the AI's level.
 //
 // **A room** (the Mode menu, or an invite link, `#room-<code>`) is that match among people: any number up to eight,
-// everyone on the same pieces, refereed by the coach's server (`server/match.wac`), which deals the pieces a move
+// everyone on the same pieces, refereed by TurboStack's server (`server/match.wac`), which deals the pieces a move
 // ahead and plays every move by the rules, so nobody sees the sequence and no score is one the moves did not make.
 // One player makes the room and is given its code; the others join with it, each under a name of their choosing, and
 // the first seat starts the match. First place goes to whoever leads the next player by 20 seconds for ten, and then
@@ -72,7 +72,7 @@
 // **Pause** (the Pause button, P or Escape, and on its own when the page is hidden) stops the clock, the timer and
 // the AI, and blurs the board heavily: its shape shows through, not enough to plan a move by.
 //
-// **Accounts are opt-in, and anonymous.** Served by the coach's own server, the page asks it `/api/me`; anywhere else —
+// **Accounts are opt-in, and anonymous.** Served by TurboStack's own server, the page asks it `/api/me`; anywhere else —
 // opened from a disk, or on a static site where `/api/*` is not found — there is no answer to believe, and nothing
 // about accounts is shown. With a server, the Account card offers one: no email or password, only a random key the
 // server sets in a cookie the page cannot read, and answers so the player can keep it. An account means sharing: each
@@ -353,13 +353,13 @@ bool lookedAtTop(f32[] q, f32[] la) {
 }
 
 /**
- * What every POST to the coach's server carries: its bodies are JSON, and `x-coach` is its guard against requests made
+ * What every POST to TurboStack's server carries: its bodies are JSON, and `x-turbostack` is its guard against requests made
  * from other sites, which a browser does not let set such a header without asking the server first.
  */
-string[] postHeaders() { return ["content-type: application/json", "x-coach: 1"]; }
+string[] postHeaders() { return ["content-type: application/json", "x-turbostack: 1"]; }
 
 /**
- * The value of `key` in a flat JSON object from the coach's server: a string's contents, or a literal as written
+ * The value of `key` in a flat JSON object from TurboStack's server: a string's contents, or a literal as written
  * (`true`, `null`, a number); "" when the key is not there. Its answers hold no escaped quotes, so this is enough.
  */
 string jsonField(string json, string key) {
@@ -448,7 +448,7 @@ async void shareMove(Origin server, string line, fn<void(i32)> done) {
 void showAccount(Element note, bool account, string nickname) {
   while (note.kids.len() > 0) { note.kidAt(0).remove(); }
   if (!account) {
-    note.appendText("No account: your moves stay in this browser. An account is anonymous, with no email or password. With one, your moves are shared to help train the coach, your game is saved as you play so you can pick it up on another device, and your games are listed here.");
+    note.appendText("No account: your moves stay in this browser. An account is anonymous, with no email or password. With one, your moves are shared to help train the AI, your game is saved as you play so you can pick it up on another device, and your games are listed here.");
     return;
   }
   if (nickname.len() > 0) {
@@ -458,7 +458,7 @@ void showAccount(Element note, bool account, string nickname) {
   } else {
     note.appendText("Playing with an anonymous account and no nickname. ");
   }
-  note.appendText("Your moves are shared to help train the coach, and your game is saved as you play.");
+  note.appendText("Your moves are shared to help train the AI, and your game is saved as you play.");
 }
 
 /** The account key, and what it is for. */
@@ -925,7 +925,7 @@ static string STYLE = """
   .shell .panel .card, .preferences .card { padding: 16px; }
   .preferences { width: min(100%, 30rem); margin: 0 auto; }
   .preferences > * { margin: 0 0 16px; }
-  .preferences h1, .coach-title { font: italic 700 36px/1.1 RallyDisplay, sans-serif; }
+  .preferences h1, .view-title { font: italic 700 36px/1.1 RallyDisplay, sans-serif; }
   .settings button { flex: 1; white-space: nowrap; }
   .preferences .newgame { width: 100%; }
   .install-app { display: none; }
@@ -947,8 +947,8 @@ static string STYLE = """
   .tabs button:last-child::before { background: linear-gradient(currentColor,currentColor) 0 3px / 100% 2px,
     linear-gradient(currentColor,currentColor) 0 11px / 100% 2px, radial-gradient(circle at 4px 4px,currentColor 3px,transparent 3px),
     radial-gradient(circle at 12px 12px,currentColor 3px,transparent 3px); background-repeat: no-repeat; }
-  .shell.coaching .layout { grid-template-columns: minmax(0, 1fr); }
-  .coaching .boardcol, .playing .coach-title { display: none; }
+  .shell.analysis .layout { grid-template-columns: minmax(0, 1fr); }
+  .analysis .boardcol, .playing .view-title { display: none; }
   @media (max-width: 759px) {
     .playing .panel, .boardcol .help { display: none; }
     .playing .layout { align-content: center; align-content: safe center; }
@@ -982,7 +982,7 @@ static string STYLE = """
     .playing .layout { grid-template-columns: 360px minmax(0, 24rem); gap: 20px; overflow: hidden; grid-template-rows: minmax(0,1fr); }
     .playing .panel, .playing .boardcol { max-height: 100%; overflow: auto; padding: 0 8px 10px; }
     .playing .boardcol > * { flex-shrink: 0; }
-    .shell.coaching .panel { max-width: 34rem; }
+    .shell.analysis .panel { max-width: 34rem; }
   }
 """;
 
@@ -1123,6 +1123,54 @@ async void askLook(Helper? h, Looks looks, Board c, f32[] into, i32 at, Device d
   looks.into.push(into);
   looks.at.push(at);
   await h!.ask.write("J \{looks.asked} \{c.finished ? "1" : "0"} \{c.linesCleared} \{c.linesMax} \{c.score} \{c.compact()}\n".toBytes());
+}
+
+/**
+ * This browser's files under the site's earlier name, moved to `turbostack-` names: the settings, the index of games and
+ * every game it names. Run once at the start, before anything reads them; a file already under its new name is kept,
+ * and with nothing left under the old prefix it does nothing.
+ *
+ * The old prefix is spelled out as bytes because the old name is otherwise gone from the code. Once no browser that
+ * played before the rename comes back with its files, this can go.
+ */
+static u8[] LEGACY_NAME = [0x63, 0x6f, 0x61, 0x63, 0x68];
+async bool movedStorage(Sys sys) {
+  string old = string.fromBytes(LEGACY_NAME) + "-";
+  string[] settings = ["audio", "help", "redzone", "dragged", "timer", "dev", "room-name", "room"];
+  for (string name in settings) {
+    auto held = await sys.readFile(old + name + ".txt");
+    if (held.isErr()) { continue; }
+    if ((await sys.readFile("turbostack-" + name + ".txt")).isErr()) {
+      await sys.writeFile("turbostack-" + name + ".txt", held.ok()!);
+    }
+    await sys.files().remove(old + name + ".txt", false);
+  }
+  auto index = await sys.readFile(old + "index.txt");
+  if (index.isErr()) { return true; }
+  string moved = string.fromBytes((await sys.readFile("turbostack-index.txt")).orElse(u8[]()));
+  string names = string.fromBytes(index.ok()!);
+  i32 from = 0;
+  for (i32 x = 0; x <= names.len(); x++) {
+    if (x < names.len() && names.slice(x, x + 1) != "\n") { continue; }
+    if (x > from) {
+      string name = names.slice(from, x);
+      string renamed = name.len() > old.len() && name.slice(0, old.len()) == old
+                       ? "turbostack-" + name.slice(old.len(), name.len()) : name;
+      auto game = await sys.readFile(name);
+      // A game the index names but this browser no longer has is dropped from the index, as a delete would.
+      if (game.isOk()) {
+        if (renamed != name) {
+          if ((await sys.writeFile(renamed, game.ok()!)).isErr()) { return false; }
+          await sys.files().remove(name, false);
+        }
+        moved += renamed + "\n";
+      }
+    }
+    from = x + 1;
+  }
+  if ((await sys.writeFile("turbostack-index.txt", moved.toBytes())).isErr()) { return false; }
+  await sys.files().remove(old + "index.txt", false);
+  return true;
 }
 
 export async i32 main(Page page) {
@@ -1318,9 +1366,9 @@ export async i32 main(Page page) {
 
   Element panel = layout.append("div");
   panel.attr("class", "panel");
-  Element coachTitle = panel.append("h1");
-  coachTitle.attr("class", "coach-title");
-  coachTitle.text("Coach");
+  Element viewTitle = panel.append("h1");
+  viewTitle.attr("class", "view-title");
+  viewTitle.text("Analysis");
   // A room: the others in it, each with their board, best first.
   Element roomCard = panel.append("section");
   roomCard.attr("class", "card hidden");
@@ -1391,7 +1439,7 @@ export async i32 main(Page page) {
   Element historyMatch = historyCard.append("p");
   historyMatch.attr("class", "note hidden");
 
-  // The account, shown once the coach's own server answers.
+  // The account, shown once TurboStack's own server answers.
   Element accountCard = preferences.append("section");
   accountCard.attr("class", "card account hidden");
   accountCard.append("h2").text("Account");
@@ -1459,7 +1507,7 @@ export async i32 main(Page page) {
   deleteButton.text("Delete my data");
   deleteButton.attr("class", "danger");
 
-  // The start screen says what the coach is and where the moves go. Selecting a mode is the
+  // The start screen says what the game is and where the moves go. Selecting a mode is the
   // first touch browsers wait for before a page may make a sound.
   Element intro = app.append("div");
   intro.attr("class", "intro");
@@ -1469,7 +1517,7 @@ export async i32 main(Page page) {
   introCard.attr("class", "introcard welcome");
   Element hero = introCard.append("div");
   hero.attr("class", "hero");
-  hero.append("b").text("TURBOSTACK COACH");
+  hero.append("b").text("TURBOSTACK");
   hero.append("h2").text("Choose a mode");
   hero.append("p").text("Aim on the board, then tap or click to place. See how each move ranks.");
   Element choices = introCard.append("div");
@@ -1486,12 +1534,12 @@ export async i32 main(Page page) {
     label.append("b").text(modeNames[x]);
     label.append("small").text(descriptions[x]);
   }
-  // Said again once a coach server answers, when sharing is there to choose.
+  // Said again once TurboStack's server answers, when sharing is there to choose.
   Element introData = introCard.append("p");
   introData.text("Your moves are kept in this browser and sent nowhere. You can download or delete them at any time.");
   Element introButtons = introCard.append("div");
   introButtons.attr("class", "introbuttons");
-  // Offered once a coach server answers and this browser has no account.
+  // Offered once TurboStack's server answers and this browser has no account.
   Element introAccount = introButtons.append("button");
   introAccount.attr("class", "hidden");
   introAccount.text("Play with an account");
@@ -1627,8 +1675,8 @@ export async i32 main(Page page) {
   Element tabs = main.append("nav");
   tabs.attr("class", "tabs");
   tabs.attr("aria-label", "Game views");
-  string[] views = ["playing", "coaching", "options"];
-  string[] names = ["Play", "Coach", "Settings"];
+  string[] views = ["playing", "analysis", "options"];
+  string[] names = ["Play", "Analysis", "Settings"];
   Element[] buttons = Element[].filled(3, tabs);
   for (i32 x = 0; x < views.len(); x++) {
     buttons[x] = tabs.append("button");
@@ -2055,12 +2103,10 @@ export async i32 main(Page page) {
   regionsBox.on("change", Listen.none(), (ElementEvent e) => { regionsOn = !regionsOn; devChanged = true; });
   pauseButton.on("click", Listen.none(), (ElementEvent e) => { pauseAsked = true; });
   // Asked here, in the tap's own handler, since a browser opens its share sheet only just after one. Only a copied
-  // link needs saying: the share sheet says the rest itself. On the coach's own server the front door is the coach,
-  // so it shares "./", resolved against this page: the installed app and About's Play link both open coach.html,
-  // and the address would share that. On the pages site the front door is the duel, so there it shares the address.
-  bool sharesRoot = false;
+  // link needs saying: the share sheet says the rest itself. "./" is the front page, resolved against this one, without
+  // the address's query or its fragment (a room or a game's own).
   shareButton.on("click", Listen.none(), (ElementEvent e) => {
-    Ticket<string> shared = page.share(sharesRoot ? "./" : "", "TurboStack: stack the pieces, clear 130 lines, and see how an AI rates every move.");
+    Ticket<string> shared = page.share("./", "TurboStack: stack the pieces, clear 130 lines, and see how an AI rates every move.");
     when(shared, () => {
       if (shared.value() != "copied") { return; }
       shareLabel.text("Link copied");
@@ -2180,13 +2226,14 @@ export async i32 main(Page page) {
   Sound countSound = page.sound(clearing(1), RATE);
   Sound loopSound = page.sound(music(), RATE);
   Voice[] musicVoice = Voice[]();
-  auto audioPrefs = await page.sys.readFile("coach-audio.txt");
+  await movedStorage(page.sys);
+  auto audioPrefs = await page.sys.readFile("turbostack-audio.txt");
   if (audioPrefs.isOk()) {
     string prefs = string.fromBytes(audioPrefs.ok()!);
     soundOn = prefs.indexOf("sound=0") < 0;
     musicOn = prefs.indexOf("music=0") < 0;
   }
-  string assistance = string.fromBytes((await page.sys.readFile("coach-help.txt")).orElse(u8[]()));
+  string assistance = string.fromBytes((await page.sys.readFile("turbostack-help.txt")).orElse(u8[]()));
   showAI = assistance.indexOf("outline") >= 0;
   coloursOn = assistance.indexOf("colour") >= 0;
   warnOn = assistance.indexOf("warn") >= 0;
@@ -2195,9 +2242,9 @@ export async i32 main(Page page) {
   toggles[1].attr("aria-pressed", showAI ? "true" : "false");
   toggles[2].attr("aria-pressed", warnOn ? "true" : "false");
   toggles[3].attr("aria-pressed", easyOn ? "true" : "false");
-  redOK = (await page.sys.readFile("coach-redzone.txt")).isOk();
-  draggedEver = (await page.sys.readFile("coach-dragged.txt")).isOk();
-  string timerPref = string.fromBytes((await page.sys.readFile("coach-timer.txt")).orElse(u8[]()));
+  redOK = (await page.sys.readFile("turbostack-redzone.txt")).isOk();
+  draggedEver = (await page.sys.readFile("turbostack-dragged.txt")).isOk();
+  string timerPref = string.fromBytes((await page.sys.readFile("turbostack-timer.txt")).orElse(u8[]()));
   timerOn = timerPref.indexOf("on") == 0;
   if (timerPref.indexOf("level=") >= 0) { timerLevel = parseInt(timerPref.slice(timerPref.indexOf("level=") + 6, timerPref.len())); }
   // Labels the buttons on the first pass of the loop.
@@ -2207,7 +2254,7 @@ export async i32 main(Page page) {
   Result<Site, string> site = await Site.of(page.sys);
   string address = site.isOk() ? site.ok()!.address : "";
   // Older query-only preferences were experimental. Only load the new Settings format.
-  string devPrefs = string.fromBytes((await page.sys.readFile("coach-dev.txt")).orElse(u8[]()));
+  string devPrefs = string.fromBytes((await page.sys.readFile("turbostack-dev.txt")).orElse(u8[]()));
   if (devPrefs.indexOf("v2 ") == 0) {
     devVisible = devPrefs.indexOf("visible") >= 0;
     if (devVisible) { devBox.attr("class", "card dev"); }
@@ -2220,15 +2267,14 @@ export async i32 main(Page page) {
   spreadBox.prop("checked", spreadOn ? "true" : "false");
   regionsBox.prop("checked", regionsOn ? "true" : "false");
   Result<Origin, string> origin = await Origin.of(page.sys);
-  // A coach server identifies itself by answering /api/me with a sharing flag.
-  bool coachServer = false;
+  // TurboStack's server identifies itself by answering /api/me with a sharing flag.
+  bool onServer = false;
   if (origin.isOk()) {
     auto me = await origin.ok()!.request("GET", "/api/me", string[](), u8[]());
     string said = me.isOk() && me.ok()!.status == 200 ? me.ok()!.text() : "";
     string held = jsonField(said, "sharing");
-    coachServer = held == "true" || held == "false";
-    sharesRoot = coachServer;
-    if (coachServer) {
+    onServer = held == "true" || held == "false";
+    if (onServer) {
       sharing = held == "true";
       code = sharing ? jsonField(said, "code") : "";
       nickname = sharing ? jsonField(said, "nickname") : "";
@@ -2244,10 +2290,10 @@ export async i32 main(Page page) {
         historyAsked = true;
         introData.text((nickname.len() > 0 ? "Welcome back, \{nickname}. " : "Welcome back. ")
           + (resumeRows.len() > 1 ? "Your saved game is ready where you left it. " : "")
-          + "Your moves are kept in this browser and with your account, and shared to help train the coach. You can download or delete them at any time.");
+          + "Your moves are kept in this browser and with your account, and shared to help train the AI. You can download or delete them at any time.");
       } else {
         introAccount.attr("class", "");
-        introData.text("Your moves are kept in this browser and sent nowhere. Or play with an account: it is anonymous, with no email or password, saves your game as you play so you can pick it up on another device, and shares your moves to help train the coach. You can download or delete your data at any time.");
+        introData.text("Your moves are kept in this browser and sent nowhere. Or play with an account: it is anonymous, with no email or password, saves your game as you play so you can pick it up on another device, and shares your moves to help train the AI. You can download or delete your data at any time.");
       }
     }
   }
@@ -2261,11 +2307,11 @@ export async i32 main(Page page) {
   string where = page.location();
   if (where.len() > 5 && where.slice(0, 5) == "game-") { seed = parseInt(where.slice(5, where.len())); }
   // The name last used in a room, and the seat this browser holds in one: the room's code and the seat's token.
-  roomName = roomNameOf(string.fromBytes((await page.sys.readFile("coach-room-name.txt")).orElse(u8[]())));
+  roomName = roomNameOf(string.fromBytes((await page.sys.readFile("turbostack-room-name.txt")).orElse(u8[]())));
   if (roomName.len() == 0) { roomName = roomNameOf(nickname); }
   roomNameInput.prop("value", roomName);
-  string[] roomHeld = splitOn(string.fromBytes((await page.sys.readFile("coach-room.txt")).orElse(u8[]())), 32 as u8);
-  if (coachServer && where.len() > 5 && where.slice(0, 5) == "room-" && roomCodeOf(where.slice(5, where.len())).len() > 0) {
+  string[] roomHeld = splitOn(string.fromBytes((await page.sys.readFile("turbostack-room.txt")).orElse(u8[]())), 32 as u8);
+  if (onServer && where.len() > 5 && where.slice(0, 5) == "room-" && roomCodeOf(where.slice(5, where.len())).len() > 0) {
     // An invitation, or this browser's own room after a reload: the seat it holds there is taken back without asking.
     roomOn = true;
     roomCode = roomCodeOf(where.slice(5, where.len()));
@@ -2377,7 +2423,7 @@ export async i32 main(Page page) {
       if (canSave) {
         string prefs = "v2 " + dragMode + (devVisible ? " visible" : "") +
                        (spreadOn ? " spread" : " nospread") + (regionsOn ? " regions" : "");
-        await page.sys.writeFile("coach-dev.txt", prefs.toBytes());
+        await page.sys.writeFile("turbostack-dev.txt", prefs.toBytes());
       }
     }
     // A mode chosen from the menu starts a new game in it.
@@ -2476,7 +2522,7 @@ export async i32 main(Page page) {
       roomTroubled = "";
       room = RoomView.create();
       rivalsChanged = true;
-      if (canSave) { await page.sys.writeFile("coach-room.txt", u8[]()); }
+      if (canSave) { await page.sys.writeFile("turbostack-room.txt", u8[]()); }
       fresh = true;
       seed = 0;
       timerChanged = true;
@@ -2510,7 +2556,7 @@ export async i32 main(Page page) {
       } else if (roomOn && roomSock.len() > 0 && roomSeated && room.you < 0 && room.state == LOBBY) {
         // Already in the room, watching: a seat taken while it gathers for its next match.
         roomSock[0].send("{\"t\":\"join\",\"name\":" + jsonQuoted(roomName) + "}");
-        if (canSave) { await page.sys.writeFile("coach-room-name.txt", roomName.toBytes()); }
+        if (canSave) { await page.sys.writeFile("turbostack-room-name.txt", roomName.toBytes()); }
       } else if (roomOn && !roomWanted) {
         string code = roomCode.len() > 0 ? roomCode : roomCodeOf(roomCodeTyped);
         if (code.len() > 0) {
@@ -2532,7 +2578,7 @@ export async i32 main(Page page) {
         roomSeated = false;
         roomSock[0].send("{\"t\":\"hello\",\"name\":" + jsonQuoted(roomName) + ",\"token\":\"\{roomToken}\",\"watch\":0}");
         page.go("room-\{roomCode}", false);
-        if (canSave) { await page.sys.writeFile("coach-room-name.txt", roomName.toBytes()); }
+        if (canSave) { await page.sys.writeFile("turbostack-room-name.txt", roomName.toBytes()); }
       } else {
         roomRetryAt = page.now() + 2000.0;
         // A room that has never answered is most likely not one: back to asking. One that has is tried again.
@@ -2568,7 +2614,7 @@ export async i32 main(Page page) {
         roomSeated = true;
         if (room.token.len() > 0 && room.token != roomToken) {
           roomToken = room.token;
-          if (canSave) { await page.sys.writeFile("coach-room.txt", "\{roomCode} \{roomToken}".toBytes()); }
+          if (canSave) { await page.sys.writeFile("turbostack-room.txt", "\{roomCode} \{roomToken}".toBytes()); }
         }
       } else if (event == "room") {
         roomAdopt = true;
@@ -2697,7 +2743,7 @@ export async i32 main(Page page) {
       started = (await page.sys.clock().nowMillis()).orElse(0 as i64);
       startedNow = page.now();
       aiLog = "";
-      file = "coach-\{started}-\{seed}.jsonl";
+      file = "turbostack-\{started}-\{seed}.jsonl";
       ps = Placement[]();
       quick.attr("class", "quick");
       gradeLine.attr("class", "grade wait");
@@ -2715,7 +2761,7 @@ export async i32 main(Page page) {
       if (resumeRows.len() > 1 && numberIn(resumeRows.get(0), "seed") as~ i32 == gameSeed) {
         // The saved game, replayed: each move's piece comes from the seed, its placement and verdict from the server.
         started = numberIn(resumeRows.get(0), "start") as~ i64;
-        file = "coach-\{started}-\{gameSeed}.jsonl";
+        file = "turbostack-\{started}-\{gameSeed}.jsonl";
         Result<u8[], string> savedFile = await page.sys.readFile(file);
         if (savedFile.isOk()) {
           pushLines(lines, string.fromBytes(savedFile.ok()!));
@@ -2868,7 +2914,7 @@ export async i32 main(Page page) {
       toggles[2].attr("aria-pressed", warnOn ? "true" : "false");
       toggles[3].attr("aria-pressed", easyOn ? "true" : "false");
       if (canSave) {
-        await page.sys.writeFile("coach-help.txt", ((coloursOn ? "colour" : "") + (showAI ? " outline" : "")
+        await page.sys.writeFile("turbostack-help.txt", ((coloursOn ? "colour" : "") + (showAI ? " outline" : "")
                                                     + (warnOn ? " warn" : "") + (easyOn ? " easy" : "")).toBytes());
       }
     }
@@ -2906,7 +2952,7 @@ export async i32 main(Page page) {
       modePick.text(modeNames[roomOn ? 3 : (aiLevel >= 0 ? 2 : (timerOn ? 1 : 0))]);
       levelPick.prop("value", "\{timerLevel}");
       levelPick.attr("class", !roomOn && (aiLevel >= 0 || timerOn) ? "" : "hidden");
-      if (canSave) { await page.sys.writeFile("coach-timer.txt", ((timerOn ? "on" : "off") + " level=\{timerLevel}").toBytes()); }
+      if (canSave) { await page.sys.writeFile("turbostack-timer.txt", ((timerOn ? "on" : "off") + " level=\{timerLevel}").toBytes()); }
       // Turned on or changed mid-piece, the piece gets one whole cycle at the level, and nothing banked.
       if (piece >= 0 && !over) { timerCycle = pieceMs(timerLevel); }
       timerBank = 0.0;
@@ -3014,7 +3060,7 @@ export async i32 main(Page page) {
           over = true;
           ps = Placement[]();
         }
-        if (coachServer && sharing && !aiTold) {
+        if (onServer && sharing && !aiTold) {
           aiTold = true;
           tellAiMatch(origin.ok()!, "{\"start\":\{started},\"seed\":\{gameSeed},\"level\":\{aiLevel},\"won\":\{winner < 0 ? 0 : winner}"
                       + ",\"score\":\{board.score},\"ai\":\{aiBoard.score},\"lines\":\{board.linesCleared},\"tetrises\":\{board.tetrises},\"pieces\":\{moves.len()}"
@@ -3450,7 +3496,7 @@ export async i32 main(Page page) {
     if (draggedNow) {
       draggedNow = false;
       draggedEver = true;
-      if (canSave) { await page.sys.writeFile("coach-dragged.txt", "dragged".toBytes()); }
+      if (canSave) { await page.sys.writeFile("turbostack-dragged.txt", "dragged".toBytes()); }
     }
     dragHint.attr("class", !draggedEver && !introOpen && !over && piece >= 0 && countdownMs <= 0.0 ? "draghint" : "draghint hidden");
     bool timerShown = timerOn && aiLevel < 0 && !roomOn && !introOpen;
@@ -3524,7 +3570,7 @@ export async i32 main(Page page) {
       }
       if (audioChanged && canSave) {
         string prefs = "sound=" + (soundOn ? "1" : "0") + " music=" + (musicOn ? "1" : "0");
-        await page.sys.writeFile("coach-audio.txt", prefs.toBytes());
+        await page.sys.writeFile("turbostack-audio.txt", prefs.toBytes());
       }
       audioChanged = false;
       soundState.text(soundOn ? " on" : " off");
@@ -3543,7 +3589,7 @@ export async i32 main(Page page) {
     if (deleteAsked) {
       deleteAsked = false;
       // This browser's games: every file the index names, and the index.
-      Result<u8[], string> index = await page.sys.readFile("coach-index.txt");
+      Result<u8[], string> index = await page.sys.readFile("turbostack-index.txt");
       string names = string.fromBytes(index.orElse(u8[]()));
       i32 from = 0;
       for (i32 x = 0; x <= names.len(); x++) {
@@ -3554,7 +3600,7 @@ export async i32 main(Page page) {
         }
         from = x + 1;
       }
-      if ((await page.sys.files().remove("coach-index.txt", false)).isErr()) { await page.sys.writeFile("coach-index.txt", u8[]()); }
+      if ((await page.sys.files().remove("turbostack-index.txt", false)).isErr()) { await page.sys.writeFile("turbostack-index.txt", u8[]()); }
       // This game's moves so far go too; what is played from here is kept as before.
       lines = Vec.create();
       string serverPart = ".";
@@ -3579,7 +3625,7 @@ export async i32 main(Page page) {
     }
 
     // Creating an account, from the card or the start screen. The game under way is not saved to it: the next one is.
-    if ((createAsked || introAccountAsked) && coachServer && !sharing) {
+    if ((createAsked || introAccountAsked) && onServer && !sharing) {
       auto said = await origin.ok()!.request("POST", "/api/share", postHeaders(), u8[]());
       i32 status = said.isOk() ? said.ok()!.status : 0;
       if (status == 200) {
@@ -3836,7 +3882,7 @@ export async i32 main(Page page) {
       app.focus();
       if (redEndAsked) {
         redOK = true;
-        if (canSave) { await page.sys.writeFile("coach-redzone.txt", "asked".toBytes()); }
+        if (canSave) { await page.sys.writeFile("turbostack-redzone.txt", "asked".toBytes()); }
         forcedK = redAskK;
         dropAsked = true;
       }
@@ -4057,7 +4103,7 @@ export async i32 main(Page page) {
       lines.push("{\"v\":1,\"start\":\{started},\"seed\":\{gameSeed},\"move\":\{m.number},\"piece\":\{m.piece},"
                  + "\"board\":\"\{m.before.compact()}\",\"lines\":\{m.before.linesCleared},\"score\":\{m.before.score},"
                  + "\"choice\":\{m.choice},\"best\":\{m.best},\"ms\":\{whole(m.ms)},\"t\":\{whole(m.at)},\{m.how},\"q\":[\{qs}],\"la\":[\{las}]}");
-      if (coachServer && m.shared && sharing) {
+      if (onServer && m.shared && sharing) {
         shareMove(origin.ok()!, lines.get(lines.len() - 1), (i32 status) => {
           if (status == 204) { sharedCount++; }
           else if (status == 403) { shareLost = true; }
@@ -4096,9 +4142,9 @@ export async i32 main(Page page) {
         for (i32 x = 0; x < lines.len(); x++) { text += lines.get(x) + "\n"; }
         bool ok = (await page.sys.writeFile(file, text.toBytes())).isOk();
         if (ok && lines.len() == 1) {
-          string index = (await page.sys.readFile("coach-index.txt")).isOk()
-                       ? string.fromBytes((await page.sys.readFile("coach-index.txt")).orElse(u8[]())) : "";
-          ok = (await page.sys.writeFile("coach-index.txt", (index + file + "\n").toBytes())).isOk();
+          string index = (await page.sys.readFile("turbostack-index.txt")).isOk()
+                       ? string.fromBytes((await page.sys.readFile("turbostack-index.txt")).orElse(u8[]())) : "";
+          ok = (await page.sys.writeFile("turbostack-index.txt", (index + file + "\n").toBytes())).isOk();
         }
         if (!ok) { canSave = false; }
         saveLine.text(canSave ? "Your moves are kept in this browser: \{judgedCount} this game." : "This browser gives the page no storage, so only this game's moves can be downloaded.");
@@ -4161,7 +4207,7 @@ export async i32 main(Page page) {
     if (exportAsked) {
       exportAsked = false;
       string all = "";
-      Result<u8[], string> index = await page.sys.readFile("coach-index.txt");
+      Result<u8[], string> index = await page.sys.readFile("turbostack-index.txt");
       if (index.isOk()) {
         string names = string.fromBytes(index.orElse(u8[]()));
         i32 from = 0;

@@ -1,4 +1,4 @@
-// A model of one person's play, for the coach: how likely they are to make each placement.
+// A model of one person's play, for the game's feedback: how likely they are to make each placement.
 //
 // Per position, P(placement k) ∝ exp(β·Q_k/100 + w·φ_k), where Q_k is the points placement k scores plus the
 // network's value of the board it leaves — what the engine thinks of it, in points — and φ_k a few readable facts

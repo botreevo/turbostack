@@ -1,4 +1,4 @@
-// The coach, replay and room watcher all draw with the same palette.
+// The game, replay and room watcher all draw with the same palette.
 import { Check } from "./check.wac";
 import { badge, render, ROWS, TOP_ROW } from "../web/draw.wac";
 import { PIECE_COUNT, PIECE_T } from "../src/board.wac";
