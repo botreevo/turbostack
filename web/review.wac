@@ -183,7 +183,8 @@ string moveOf(string row) {
  * the board is drawn in one colour.
  */
 Side sideOfLines(Vec<string> rows, string name) {
-  // By move number: insertion sort, since arrays have none of their own. A move kept twice is taken once.
+  // By move number: insertion sort, since arrays have none of their own. A move kept twice is taken once, as it was
+  // last kept: an undone move played again is the one that stands.
   Vec<string> sorted = Vec.create();
   for (i32 i = 0; i < rows.len(); i++) {
     string row = moveOf(rows.get(i));
@@ -205,7 +206,7 @@ Side sideOfLines(Vec<string> rows, string name) {
   for (i32 i = 0; i < sorted.len(); i++) {
     string row = sorted.get(i);
     i32 number = whole(numberIn(row, "move"));
-    if (number == lastNumber) { continue; }
+    if (number == lastNumber || (i + 1 < sorted.len() && whole(numberIn(sorted.get(i + 1), "move")) == number)) { continue; }
     string cells = textIn(row, "board");
     Board b = Board.fromCompact(cells, 130);
     b.linesCleared = whole(numberIn(row, "lines"));
