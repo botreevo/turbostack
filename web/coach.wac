@@ -84,7 +84,7 @@
 // along, merged in by the server, so nothing either kept is lost. Signing out leaves the account as it was, for the key or
 // a link code to come back to; Delete my data deletes it, here and on the server.
 
-import { Page, Element, ElementEvent, Listen, Message, Origin, OriginSocket, Site, Sound, Voice } from "web";
+import { Page, Element, ElementEvent, Listen, Message, Origin, OriginSocket, Site, Sound, Voice, when } from "web";
 import { Read, Result, Ticket, Vec } from "core";
 import { Authority, HostFault, Input, Launch, Output, Sys } from "std";
 import { Device, loadWeights } from "tensor";
@@ -834,6 +834,14 @@ static string STYLE = """
     .choices button { gap: 10px; padding: 10px; }
   }
   @media (max-width: 360px) { .app:not(.review) nav.top .logo { font-size: 22px; } nav.top button { padding: 0 5px; } }
+  /* A phone's bar has room for the logo, the mode and the share glyph, not its word too. */
+  /* A phone's bar has room for the logo, the mode and the share glyph, not its word too; and with a level to pick as
+     well (the timer, or a match), not even the glyph. */
+  @media (max-width: 480px) {
+    nav.top .share span { display: none; }
+    nav.top .share { padding: 0 10px; }
+    nav.top:has(select:not(.hidden)) .share { display: none; }
+  }
   @media (min-width: 760px) {
     .layout { grid-template-columns: 360px minmax(20rem, 24rem); justify-content: center; align-items: start; gap: 32px; }
     canvas.board { height: clamp(300px, 100svh - 335px, 560px); }
@@ -850,8 +858,13 @@ static string STYLE = """
     display: flex; flex-direction: column;
     padding: max(4px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
   }
-  nav.top .mode { display: flex; align-items: center; gap: 6px; min-height: 34px; border: 1px solid var(--rule);
+  nav.top .mode { display: flex; align-items: center; gap: 6px; min-height: 34px; white-space: nowrap; border: 1px solid var(--rule);
                   background: var(--card); text-transform: uppercase; letter-spacing: .05em; font-size: 12px; }
+  nav.top .share { display: flex; align-items: center; gap: 6px; min-height: 34px; text-transform: uppercase;
+                   letter-spacing: .05em; font-size: 12px; color: var(--text); }
+  nav.top .share svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6;
+                       stroke-linecap: round; stroke-linejoin: round; }
+  nav.top .share.done { color: var(--great); }
   .mode::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
   .actions [aria-pressed=true], .choices [aria-pressed=true] { background: #f8dac0; border-color: var(--accent); }
   .sheet { background: rgb(21 31 38 / .63); }
@@ -1136,6 +1149,18 @@ export async i32 main(Page page) {
   logo.attr("class", "logo");
   logo.appendText("TURBO");
   logo.append("i").text("STACK");
+  // Share the app: the phone's share sheet, or the link copied where the browser has none.
+  Element shareButton = top.append("button");
+  shareButton.attr("class", "share");
+  shareButton.attr("aria-label", "Share TurboStack");
+  // Drawn in pixels: wac-web writes only lower-case attributes, so no `viewBox`.
+  Element shareIcon = shareButton.append("svg");
+  shareIcon.attr("width", "16");
+  shareIcon.attr("height", "16");
+  shareIcon.attr("aria-hidden", "true");
+  svgPart(shareIcon, "path", ["d", "M8 10V2M4.6 5.4 8 2l3.4 3.4M3 8v6h10V8"]);
+  Element shareLabel = shareButton.append("span");
+  shareLabel.text("Share");
   Element modePick = top.append("button");
   modePick.attr("aria-label", "Mode");
   modePick.attr("class", "mode");
@@ -2029,6 +2054,21 @@ export async i32 main(Page page) {
   spreadBox.on("change", Listen.none(), (ElementEvent e) => { spreadOn = !spreadOn; devChanged = true; });
   regionsBox.on("change", Listen.none(), (ElementEvent e) => { regionsOn = !regionsOn; devChanged = true; });
   pauseButton.on("click", Listen.none(), (ElementEvent e) => { pauseAsked = true; });
+  // Asked here, in the tap's own handler, since a browser opens its share sheet only just after one. Only a copied
+  // link needs saying: the share sheet says the rest itself.
+  shareButton.on("click", Listen.none(), (ElementEvent e) => {
+    Ticket<string> shared = page.share("", "TurboStack: stack the pieces, clear 130 lines, and see how an AI rates every move.");
+    when(shared, () => {
+      if (shared.value() != "copied") { return; }
+      shareLabel.text("Link copied");
+      shareButton.attr("class", "share done");
+      Ticket<f64> later = page.sleep(2000);
+      when(later, () => {
+        shareLabel.text("Share");
+        shareButton.attr("class", "share");
+      });
+    });
+  });
   modePick.on("click", Listen.none(), (ElementEvent e) => {
     main.attr("inert", "");
     choosing = true;

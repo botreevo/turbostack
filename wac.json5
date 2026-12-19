@@ -7,7 +7,7 @@
     // gzip and JSON, for reading recorded human games (`tools/human*.wac`).
     wac: { git: 'https://github.com/voltrevo/wac.git', ref: 'aaef775ca2d1d93f1706c520454cfadd0bf9d382' },
     // Only the pages site (`web/play.wac`) and its builder use these.
-    web: { git: 'https://github.com/voltrevo/wac.git', ref: '472f2846eb0ee0c2742b4872df03fd97842a044e', subdir: './projects/web' },
-    webbuild: { git: 'https://github.com/voltrevo/wac.git', ref: '472f2846eb0ee0c2742b4872df03fd97842a044e', subdir: './projects/web/tools' },
+    web: { git: 'https://github.com/voltrevo/wac.git', ref: '5676e9380670b6c739965593e18c66b3e78af013', subdir: './projects/web' },
+    webbuild: { git: 'https://github.com/voltrevo/wac.git', ref: '5676e9380670b6c739965593e18c66b3e78af013', subdir: './projects/web/tools' },
   },
 }
