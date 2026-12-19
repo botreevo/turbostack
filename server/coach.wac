@@ -141,6 +141,7 @@ struct Config {
   i64 retentionMs;
   i64 maxTotal;
   i64 maxPlayer;
+  string assets;
   u8[] page;
   u8[] about;
   /** Bytes kept in all, and for each player directory read so far. */
@@ -1589,6 +1590,15 @@ async Response handle(Sys sys, Config c, Request r) {
   i64 now = (await sys.clock().nowMillis()).unwrap();
   if (now - c.swept[0] > DAY_MS) { await sweep(sys, c, now); }
   if (r.method == "GET" || r.method == "HEAD") {
+    // Only the four public install assets beside coach.html. No general file serving.
+    if (r.path == "/manifest.webmanifest" || r.path == "/stack-192.png" ||
+        r.path == "/stack-512.png" || r.path == "/stack-maskable.png") {
+      auto asset = await sys.files().readFile(c.assets + r.path.slice(1, r.path.len()));
+      if (asset.isOk()) {
+        string mime = r.path == "/manifest.webmanifest" ? "application/manifest+json" : "image/png";
+        return Response(200, mime, asset.ok()!, string[]());
+      }
+    }
     if (r.path == "/" || r.path == "/coach.html") { return Response(200, "text/html; charset=utf-8", c.page, string[]()); }
     if ((r.path == "/about" || r.path == "/about.html") && c.about.len() > 0) {
       return Response(200, "text/html; charset=utf-8", c.about, string[]());
@@ -1823,7 +1833,9 @@ export async i32 main(Sys sys) {
   bool trustProxy = (await env(sys, "TRUST_PROXY", "0")) == "1";
   i64 mb = 1048576 as i64;
   i64 roomSeed = parseWhole(await env(sys, "ROOM_SEED", ""));
-  Config c = Config(await env(sys, "DATA_DIR", "data"), origin, days * DAY_MS, totalMb * mb, playerMb * mb, page.ok()!, about,
+  i32 base = args[0].len();
+  while (base > 0 && args[0].slice(base - 1, base) != "/") { base--; }
+  Config c = Config(await env(sys, "DATA_DIR", "data"), origin, days * DAY_MS, totalMb * mb, playerMb * mb, args[0].slice(0, base), page.ok()!, about,
                     i64[].filled(1, 0 as i64), Map.create(hashString, stringEq), Map.create(hashString, stringEq),
                     Map.create(hashString, stringEq), Map.create(hashString, stringEq), Map.create(hashString, stringEq),
                     Map.create(hashString, stringEq), i64[].filled(1, 0 as i64), i64[].filled(1, 0 as i64), i32[].filled(1, 0),

@@ -86,3 +86,18 @@ wac update && PORT=8080 DATA_DIR=/tmp/coach-data \
 
 Then open `http://localhost:8080/`. Behind a reverse proxy on another host, set `TRUST_PROXY=1` so the server
 rate-limits by the `X-Forwarded-For` address; on the same machine it trusts the header from loopback anyway. Browsers accept its `Secure` cookie on `localhost` without TLS.
+
+### Installable coach
+
+The site build uses OpenSSL to hash the browser install helper for the page's content security policy.
+Keep `manifest.webmanifest` and the three `stack-*.png` icons beside `coach.html`. The coach serves those four
+files from that directory. Relative URLs also work on a static site under a path prefix.
+
+Open the HTTPS coach on a phone. Use **Install TurboStack** on the mode picker when offered, or open
+**Settings** after choosing a mode for browser-specific installation options. Launching from the home
+screen opens `coach.html` without a room code or replay fragment. Launch requires connectivity.
+No service worker caches pages, account data or API responses.
+
+For a local smoke test use the loopback server above. Check the browser's Manifest panel for the
+standalone display mode and icons. In Timer, switch to Coach, then back to Play and confirm the board
+is paused. In a room, the match continues when viewing other tabs.
