@@ -11,8 +11,8 @@ export static string[] RACE_COLOURS = ["#5aa2f0", "#e0802f", "#5cbf5a", "#d9534f
 
 /** Each piece's colour, then the empty cell's, and the empty cell's in the five rows nobody may build into. */
 export static i32[] COLOURS = [
-  0x3fc1d9, 0xe8c547, 0x4a7bd9, 0xe8893c, 0x5cbf5a, 0xd9534f, 0x9b6ad6,
-  0x22252b, 0x3a2125,
+  0xf6e7bc, 0xe87957, 0xe5ad46, 0xa2a2ed, 0xe197b6, 0xa8cf84, 0x71c8ce,
+  0x242d33, 0x492e32,
 ];
 
 /**
@@ -146,6 +146,53 @@ export u8[] coloured(u8[] before, Placement p, i32 piece) {
   return c;
 }
 
+// Moulded faces in IOJLSZT order. Keep the bevel at thumbnail sizes but omit the grain there.
+i32 face(i32 kind, i32 x, i32 y, i32 size) {
+  if (x == size - 1 || y == size - 1 || (x == 0 && y == 0)) { return COLOURS[7]; }
+  i32 shade = 0;
+  if (y >= size - 3 || x == size - 2) { shade = -45; }
+  else if (x == 0 || y == 0) { shade = 34; }
+  else if (size >= 14) {
+    i32 u = x * 24 / size;
+    i32 v = y * 24 / size;
+    shade = 9 - v;
+    if (kind == 0 && v % 4 == 0) { shade -= 24; }
+    if (kind == 1 && u % 5 < 2 && v % 5 < 2) { shade -= 22; }
+    if (kind == 2 && u % 4 == 0) { shade -= 26; }
+    if (kind == 3 && (u / 3 + v / 3) % 2 == 0) { shade -= 18; }
+    if (kind == 4 && (u + 24 - v) % 6 < 2) { shade -= 25; }
+    if (kind == 5 && v % 4 < 2 && (u + v / 4 * 3) % 6 < 3) { shade -= 20; }
+    if (kind == 6 && (u + v) % 6 < 2) { shade -= 24; }
+  }
+  i32 rgb = COLOURS[kind];
+  return (tint(rgb >> 16, shade) << 16) | (tint((rgb >> 8) & 255, shade) << 8) | tint(rgb & 255, shade);
+}
+
+i32 tint(i32 channel, i32 shade) {
+  return shade > 0 ? channel + (255 - channel) * shade / 64 : channel + channel * shade / 160;
+}
+
+/** The current piece in a centred, two-row silhouette, with the same faces as the board. */
+export u8[] badge(i32 piece) {
+  i32[] masks = [0xf0, 0x66, 0x8e, 0x2e, 0x6c, 0xc6, 0x4e];
+  u8[] pixels = u8[].filled(64 * 32 * 4, 0 as u8);
+  i32 left = piece == 0 || piece == 1 ? 0 : 8;
+  i32 top = piece == 0 ? 8 : 0;
+  for (i32 y = 0; y < 32 - top; y++) {
+    for (i32 x = 0; x < 64 - left; x++) {
+      i32 bit = (y / 16) * 4 + x / 16;
+      if ((masks[piece] & (128 >> bit)) == 0) { continue; }
+      i32 rgb = face(piece, x % 16, y % 16, 16);
+      i32 at = ((y + top) * 64 + x + left) * 4;
+      pixels[at] = (rgb >> 16) as~ u8;
+      pixels[at + 1] = ((rgb >> 8) & 255) as~ u8;
+      pixels[at + 2] = (rgb & 255) as~ u8;
+      pixels[at + 3] = 255 as u8;
+    }
+  }
+  return pixels;
+}
+
 /**
  * The board drawn at `cell` pixels a cell: `colours`, then `solid` filled in `piece`'s colour, `ghost` in a paler one,
  * and `outline` traced in white — the move you are choosing, and the model's. `dim` fades the stack, so a move judged
@@ -168,8 +215,10 @@ export u8[] render(u8[] colours, i32 cell, i32 piece, i32[] solid, i32[] ghost, 
       i32 at = i * 10 + j;
       i32 v = colours[at] as i32;
       i32 empty = i < MIN_TOP ? COLOURS[8] : COLOURS[7];
-      i32 rgb = v > 0 ? COLOURS[v - 1] : empty;
-      if (mark[at] == 2) { rgb = COLOURS[piece]; }
+      i32 cx = x % cell;
+      i32 cy = y % cell;
+      i32 kind = mark[at] == 2 ? piece : v - 1;
+      i32 rgb = kind >= 0 ? face(kind, cx, cy, cell) : empty;
       i32 r = (rgb >> 16) & 255;
       i32 g = (rgb >> 8) & 255;
       i32 b = rgb & 255;
@@ -179,19 +228,18 @@ export u8[] render(u8[] colours, i32 cell, i32 piece, i32[] solid, i32[] ghost, 
         b = (b + (empty & 255) * 3) / 4;
       }
       if (mark[at] == 1) {
-        // A ghost is the piece's colour half-way to the empty cell's — red when it would end the game.
+        // Red still signals a fatal move. The translucent centre distinguishes a target from a placed piece.
         i32 p = ending ? ENDING : COLOURS[piece];
-        r = (((p >> 16) & 255) * 3 + ((empty >> 16) & 255) * 2) / 5;
-        g = (((p >> 8) & 255) * 3 + ((empty >> 8) & 255) * 2) / 5;
-        b = ((p & 255) * 3 + (empty & 255) * 2) / 5;
+        bool rim = cx < 1 || cy < 1 || cx == cell - 2 || cy == cell - 2;
+        i32 weight = rim ? 8 : (ending ? 4 : 1);
+        r = (((p >> 16) & 255) * weight + r * (8 - weight)) / 8;
+        g = (((p >> 8) & 255) * weight + g * (8 - weight)) / 8;
+        b = ((p & 255) * weight + b * (8 - weight)) / 8;
       }
-      bool filled = v > 0 || mark[at] > 0;
-      i32 cx = x % cell;
-      i32 cy = y % cell;
-      if (cx == cell - 1 || cy == cell - 1) {
-        r = filled ? r * 3 / 4 : r + 10;
-        g = filled ? g * 3 / 4 : g + 10;
-        b = filled ? b * 3 / 4 : b + 10;
+      if (kind < 0 && (cx == cell - 1 || cy == cell - 1)) {
+        r = ((empty >> 16) & 255) + 10;
+        g = ((empty >> 8) & 255) + 10;
+        b = (empty & 255) + 10;
       }
       // Inset a pixel, so a dark edge parts the outline from a white page where it meets the board's side.
       bool inside = cx >= 1 && cy >= 1 && cx < cell - 2 && cy < cell - 2;

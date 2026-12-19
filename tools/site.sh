@@ -16,7 +16,21 @@ cp dist/site-play/index.html "$out/index.html"
 # own (`modelWorker`), so it is built `--spawn modelWorker`.
 wac run --allow-read --allow-write tools/embed.wac models/dist5.weights web/dualweights.wac dualWeights
 wac run --allow-read --allow-write --allow-run tools/build.wac web/coach.wac dist/site-coach --title "turbostack coach" --grant read,write --spawn modelWorker
-cp dist/site-coach/index.html "$out/coach.html"
+# Keep the coach self-contained, including the two Latin font subsets and their licences.
+{
+  echo '<style>'
+  for font in BarlowCondensed SpaceGrotesk; do
+    case "$font" in BarlowCondensed) family=RallyDisplay ;; SpaceGrotesk) family=RallyText ;; esac
+    printf '@font-face{font-family:%s;src:url(data:font/woff;base64,' "$family"
+    base64 < "web/fonts/$font.woff" | tr -d '\n'
+    echo ') format("woff");font-weight:700;font-display:swap}'
+    echo '/*'
+    cat "web/fonts/$font-OFL.txt"
+    echo '*/'
+  done
+  echo '</style>'
+} > dist/site-coach/fonts.html
+sed '/<head>/r dist/site-coach/fonts.html' dist/site-coach/index.html > "$out/coach.html"
 # A room's match for a television: it only watches, so it carries no model and is granted nothing.
 wac run --allow-read --allow-write --allow-run tools/build.wac web/watch.wac dist/site-watch --title "turbostack · watching a room"
 cp dist/site-watch/index.html "$out/watch.html"
