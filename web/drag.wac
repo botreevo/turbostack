@@ -1,0 +1,35 @@
+// The accelerated drag integrates each step. Its dead zone and fade apply only at take-off.
+import { math } from "core";
+
+f64 fadeIntegral(f64 d) { return d < 1.0 ? 0.5 * d * d : d - 0.5; }
+
+export struct Drag {
+  f64 started;
+  f64 last;
+  f64 speed;
+  f64 travel;
+
+  Drag begin(f64 now) { return Drag(now, now, 0.0, 0.0); }
+
+  // distance is the latest step in cells, radius is the distance from touch-down.
+  f64 advance(this, f64 distance, f64 radius, f64 now) {
+    f64 dt = now - this.last;
+    if (dt <= 0.0) { dt = 0.1; }
+    this.last += dt;
+    // Time-weighted smoothing with a 30 ms time constant. Normalize the first samples
+    // so a quick start doesn't get a second fade from an artificial initial speed of zero.
+    f64 weight = (1.0 - math.exp(-dt / 30.0)) / (1.0 - math.exp((this.started - this.last) / 30.0));
+    this.speed += weight * (distance * 1000.0 / dt - this.speed);
+    f64 t = (this.speed - 2.0) / 16.0;
+    f64 gain = t <= 0.0 ? 0.5 : (t >= 1.0 ? 2.0 : 0.5 + 1.5 * t * t * (3.0 - 2.0 * t));
+
+    if (this.travel == 0.0) {
+      if (radius <= 0.1) { return 0.0; }
+      distance = radius - 0.1;
+    }
+    // Integrate the ramp across the step, including steps that cross the one-cell boundary.
+    f64 before = this.travel;
+    this.travel += distance;
+    return gain * (fadeIntegral(this.travel) - fadeIntegral(before));
+  }
+}

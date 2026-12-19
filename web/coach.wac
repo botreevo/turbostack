@@ -9,7 +9,7 @@
 // is the legal placement whose cells' centre is nearest the pointer, and pointing under an overhang finds the tucks
 // there. Shift or the wheel steps through the next-nearest; a click drops it. A finger moves the aim rather
 // than being it: the aim starts at the bottom centre, a drag from anywhere on the board moves it along the drag
-// direction with a gentle start, and it stays where it is left, from piece to piece, so the finger never hides the ghost; a tap anywhere
+// direction with a gentle start and speed-based acceleration, and it stays where it is left, from piece to piece, so the finger never hides the ghost; a tap anywhere
 // on the board places it. The aim is drawn as a point with a faint line to the ghost's centre, for
 // the mouse too.
 //
@@ -94,6 +94,7 @@ import { lookahead } from "../src/lookahead.wac";
 import { dualLook, finalScoresOf } from "../src/selfplay.wac";
 import { ValueConfig, ValueNet } from "../src/value.wac";
 import { parseInt, parseNumber, splitOn } from "../src/text.wac";
+import { Drag } from "./drag.wac";
 import { dualWeights } from "./dualweights.wac";
 import { GRADE_BOUNDS, NONE, bestOf, gradeClassFor, gradeFor, lookValue, topOf, unbase64 } from "./judge.wac";
 import { ago, numberIn, pushLines, textIn } from "./lines.wac";
@@ -216,7 +217,7 @@ f64[] centreOf(Placement p) {
 }
 
 /**
- * The aim's targets, spread (on by default; `?dev` can turn it off): `centres` (row then column for each) pushed apart where two are
+ * The aim's targets, spread (on by default; Dev settings can turn it off): `centres` (row then column for each) pushed apart where two are
  * nearer than a cell, each pulled back a little toward its centre, and none nearer an edge of the board than half a
  * cell — so the rotations of a piece about one point stop sharing it.
  */
@@ -665,10 +666,10 @@ static string STYLE = """
   nav.top a i { color: var(--accent); }
   nav.top button { padding: 0 10px; border: 0; background: transparent; }
   .hidden { display: none; }
-  .dev { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin: -4px 0 10px; padding: 6px 12px; border-radius: 8px;
-         border: 1px dashed var(--muted); font-size: .85rem; color: var(--muted); }
-  .dev span { font-weight: 700; text-transform: uppercase; letter-spacing: .06em; font-size: .72rem; }
-  .dev label { display: inline-flex; align-items: center; gap: 4px; color: var(--text); cursor: pointer; }
+  .dev { display: grid; gap: 12px; }
+  .dev label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .dev select { margin-left: auto; font: inherit; background: var(--card); color: inherit; padding: 7px; border-radius: 8px; }
+  .tabs button { touch-action: manipulation; }
   .dev.hidden { display: none; }
   .narrow { display: none; }
   nav.top select.hidden { display: none; }
@@ -1152,10 +1153,17 @@ export async i32 main(Page page) {
   musicButton.append("span").text("Music");
   Element musicState = musicButton.append("span");
   musicState.attr("class", "state");
-  // Options for trying things out, shown only with `?dev` in the address.
-  Element devBox = main.append("div");
-  devBox.attr("class", "dev hidden");
-  devBox.append("span").text("Dev");
+  Element devBox = preferences.append("section");
+  devBox.attr("class", "card dev hidden");
+  devBox.append("h2").text("Dev");
+  Element dragLabel = devBox.append("label");
+  dragLabel.appendText("Touch aiming");
+  Element dragPick = dragLabel.append("select");
+  for (string name in ["Acceleration", "Distance curve", "Linear"]) {
+    Element option = dragPick.append("option");
+    option.attr("value", name);
+    option.text(name);
+  }
   Element spreadLabel = devBox.append("label");
   Element spreadBox = spreadLabel.append("input");
   spreadBox.attr("type", "checkbox");
@@ -1164,10 +1172,6 @@ export async i32 main(Page page) {
   Element regionsBox = regionsLabel.append("input");
   regionsBox.attr("type", "checkbox");
   regionsLabel.appendText(" Show aim regions");
-  Element curveLabel = devBox.append("label");
-  Element curveBox = curveLabel.append("input");
-  curveBox.attr("type", "checkbox");
-  curveLabel.appendText(" Curved touch drag");
   Element install = preferences.append("section");
   install.attr("class", "card install-card");
   install.append("h2").text("Install TurboStack");
@@ -1647,10 +1651,12 @@ export async i32 main(Page page) {
   bool introPlayAsked = false;
   // The red-zone question: asked once, then never again (kept in the browser's storage where there is some).
   bool redOK = false;
-  // Normal play always uses these defaults. Only ?dev loads saved overrides.
+  bool devVisible = false;
+  i32 settingsTaps = 0;
+  f64 lastSettingsTap = 0.0;
   bool spreadOn = true;
   bool regionsOn = false;
-  bool curveOn = true;
+  string dragMode = "Acceleration";
   bool devChanged = false;
   bool redAskOpen = false;
   i32 redAskK = -1;
@@ -1718,6 +1724,9 @@ export async i32 main(Page page) {
   f64 TAP_MS = 160.0;
   // A finger moved since the aim last followed it: the aim follows once a frame, to the newest position only.
   bool fingerMoved = false;
+  Drag drag = Drag.begin(0.0);
+  f64 previousX = 0.0;
+  f64 previousY = 0.0;
   bool draggedEver = false;
   bool draggedNow = false;
   // The ghost stepped to another of the nearest, by Shift, the wheel or Rotate: a tick.
@@ -1739,19 +1748,29 @@ export async i32 main(Page page) {
     }
   };
   f64 cellPx = CELL as f64;
-  // Scale total displacement from touch-down, so backtracking retraces the same path.
   fn<void()> fingerAim = () => {
     f64 di = (fingerY - fingerY0) / cellPx;
     f64 dj = (fingerX - fingerX0) / cellPx;
-    f64 scale = 1.0;
-    if (curveOn) {
+    f64 i = aimI0 + di;
+    f64 j = aimJ0 + dj;
+    if (dragMode == "Acceleration") {
+      f64 dy = (fingerY - previousY) / cellPx;
+      f64 dx = (fingerX - previousX) / cellPx;
+      previousX = fingerX;
+      previousY = fingerY;
+      f64 step = (dy * dy + dx * dx).sqrt();
+      f64 moved = drag.advance(step, (di * di + dj * dj).sqrt(), page.now());
+      if (step == 0.0) { return; }
+      i = aimI + dy * moved / step;
+      j = aimJ + dx * moved / step;
+    } else if (dragMode == "Distance curve") {
       f64 r = (di * di + dj * dj).sqrt();
       // After a 0.1-cell dead zone, the slope rises from 0 to 1.5 over one cell.
       f64 d = r - 0.1;
-      scale = d <= 0.0 ? 0.0 : (d < 1.0 ? 0.75 * d * d : 1.5 * d - 0.75) / r;
+      f64 scale = d <= 0.0 ? 0.0 : (d < 1.0 ? 0.75 * d * d : 1.5 * d - 0.75) / r;
+      i = aimI0 + di * scale;
+      j = aimJ0 + dj * scale;
     }
-    f64 i = aimI0 + di * scale;
-    f64 j = aimJ0 + dj * scale;
     f64 top = AIM_TOP as f64;
     f64 bottom = (TOP_ROW + ROWS) as f64 - 0.01;
     aim(i < top ? top : (i > bottom ? bottom : i), j < 0.0 ? 0.0 : (j > 9.99 ? 9.99 : j));
@@ -1792,6 +1811,10 @@ export async i32 main(Page page) {
       fingerX0 = e.x as f64;
       fingerY0 = e.y as f64;
       fingerAt = page.now();
+      drag = Drag.begin(fingerAt);
+      previousX = fingerX0;
+      previousY = fingerY0;
+      fingerMoved = false;
       placeHeld = true;
       fingerX = fingerX0;
       fingerY = fingerY0;
@@ -1854,7 +1877,21 @@ export async i32 main(Page page) {
   };
   for (i32 x = 0; x < buttons.len(); x++) {
     i32 targetView = x;
-    buttons[x].on("click", Listen.none(), (ElementEvent e) => { showView(targetView); });
+    buttons[x].on("click", Listen.none(), (ElementEvent e) => {
+      if (targetView == 2) {
+        f64 at = page.now();
+        settingsTaps = at - lastSettingsTap > 1200.0 ? 1 : settingsTaps + 1;
+        lastSettingsTap = at;
+        if (settingsTaps == 7) {
+          settingsTaps = 0;
+          devVisible = !devVisible;
+          devBox.attr("class", devVisible ? "card dev" : "card dev hidden");
+          preferences.prop("scrollTop", "0");
+          devChanged = true;
+        }
+      } else { settingsTaps = 0; }
+      showView(targetView);
+    });
   }
   app.on("keydown", Listen.none(), (ElementEvent e) => {
     touched = true;
@@ -1882,7 +1919,7 @@ export async i32 main(Page page) {
   app.on("pointermove", Listen.none(), (ElementEvent e) => { if (e.target.tag != "canvas") { mouseX = -1.0; } });
   hintButton.on("click", Listen.none(), (ElementEvent e) => { if (aiLevel < 0 && !roomOn) { hint = !hint; dirty = true; } });
   // A checkbox's input event carries its value, not whether it is checked, so each change flips what is kept.
-  curveBox.on("change", Listen.none(), (ElementEvent e) => { curveOn = !curveOn; devChanged = true; });
+  dragPick.on("input", Listen.none(), (ElementEvent e) => { dragMode = e.value; devChanged = true; });
   spreadBox.on("change", Listen.none(), (ElementEvent e) => { spreadOn = !spreadOn; devChanged = true; });
   regionsBox.on("change", Listen.none(), (ElementEvent e) => { regionsOn = !regionsOn; devChanged = true; });
   pauseButton.on("click", Listen.none(), (ElementEvent e) => { pauseAsked = true; });
@@ -2000,21 +2037,21 @@ export async i32 main(Page page) {
 
   // A coach server, if one served this page: only its `/api/me` answers with "sharing". A page opened from a disk has
   // no origin, and a static site answers 404, so either way accounts are never offered.
-  // Show the saved options only with `?dev` in the address.
   Result<Site, string> site = await Site.of(page.sys);
   string address = site.isOk() ? site.ok()!.address : "";
-  i32 queryAt = address.indexOf("?");
-  string query = "&" + (queryAt >= 0 ? address.slice(queryAt + 1, address.len()) : "") + "&";
-  if (query.indexOf("&dev&") >= 0 || query.indexOf("&dev=") >= 0) {
-    devBox.attr("class", "dev");
-    string devPrefs = string.fromBytes((await page.sys.readFile("coach-dev.txt")).orElse(u8[]()));
+  // Older query-only preferences were experimental. Only load the new Settings format.
+  string devPrefs = string.fromBytes((await page.sys.readFile("coach-dev.txt")).orElse(u8[]()));
+  if (devPrefs.indexOf("v2 ") == 0) {
+    devVisible = devPrefs.indexOf("visible") >= 0;
+    if (devVisible) { devBox.attr("class", "card dev"); }
     spreadOn = devPrefs.indexOf("nospread") < 0;
     regionsOn = devPrefs.indexOf("regions") >= 0;
-    curveOn = devPrefs.indexOf("linear") < 0;
-    curveBox.prop("checked", curveOn ? "true" : "false");
-    spreadBox.prop("checked", spreadOn ? "true" : "false");
-    regionsBox.prop("checked", regionsOn ? "true" : "false");
+    if (devPrefs.indexOf("Linear") >= 0) { dragMode = "Linear"; }
+    if (devPrefs.indexOf("Distance curve") >= 0) { dragMode = "Distance curve"; }
   }
+  dragPick.prop("value", dragMode);
+  spreadBox.prop("checked", spreadOn ? "true" : "false");
+  regionsBox.prop("checked", regionsOn ? "true" : "false");
   Result<Origin, string> origin = await Origin.of(page.sys);
   bool coachServer = false;
   if (origin.isOk()) {
@@ -2162,7 +2199,8 @@ export async i32 main(Page page) {
       regionMap = i32[]();
       dirty = true;
       if (canSave) {
-        string prefs = (spreadOn ? "spread" : "nospread") + (regionsOn ? " regions" : "") + (curveOn ? "" : " linear");
+        string prefs = "v2 " + dragMode + (devVisible ? " visible" : "") +
+                       (spreadOn ? " spread" : " nospread") + (regionsOn ? " regions" : "");
         await page.sys.writeFile("coach-dev.txt", prefs.toBytes());
       }
     }
@@ -3158,6 +3196,10 @@ export async i32 main(Page page) {
     if (fingerMoved) {
       fingerMoved = false;
       if (finger != -2) { fingerAim(); }
+    }
+    // Let speed decay during a stationary hold, without resetting take-off.
+    else if (finger != -2 && dragMode == "Acceleration" && now - drag.last > 48.0) {
+      drag.advance(0.0, 0.0, now);
     }
     // A touch that has outlasted a tap: from now on the placement follows the aim.
     if (placeHeld && finger != -2 && page.now() - fingerAt >= TAP_MS) {
