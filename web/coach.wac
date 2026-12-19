@@ -634,8 +634,8 @@ static string STYLE = """
   @keyframes timeout2 { from { box-shadow: 0 0 0 4px #ef5a52; } to { box-shadow: 0 0 0 0 transparent; } }
   canvas.board.out1 { animation: timeout1 .6s ease-out; }
   canvas.board.out2 { animation: timeout2 .6s ease-out; }
-  .piece { color: var(--muted); font-size: .9rem; min-height: 1.4em; }
-  .piece b { color: var(--text); }
+  .piece { color: var(--muted); }
+  .piece:empty, .piece:not(:empty) ~ .quick { display: none; }
   .quick { font-weight: 600; font-size: .95rem; min-height: 1.4em; }
   .quick.great { color: var(--great); } .quick.good { color: var(--good); } .quick.meh { color: var(--meh); }
   .quick.bad { color: var(--bad); } .quick.awful { color: var(--awful); }
@@ -828,8 +828,7 @@ static string STYLE = """
   button.primary, .transport button.play { background: var(--accent); border-color: #a3321d; color: white; box-shadow: 0 3px #832a17; }
   .actions button.on { background: #f3d9bd; }
   button:active { transform: translateY(2px); box-shadow: none; }
-  .quick { order: 1; text-align: center; }
-  .piece { font-size: .8rem; text-align: center; }
+  .piece, .quick { order: 1; text-align: center; }
   .boardcol .help { order: 2; max-width: 22rem; text-align: center; }
   .intro { overflow: auto; align-items: safe center; }
   .introcard { min-width: 0; width: min(100%, 28rem); box-shadow: 0 4px #b5ad99; }
@@ -879,9 +878,8 @@ static string STYLE = """
   .shell .layout, .preferences { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 2px; }
   .shell .layout { align-items: start; }
   .shell .boardcol { gap: 7px; }
-  .shell .piece { font-size: 12px; }
   .shell .warning { color: var(--awful); }
-  .shell .quick { font-size: 14px; min-height: 20px; }
+  .shell .piece, .shell .quick { font-size: 14px; min-height: 20px; }
   .shell .actions { order: 3; margin: 1px 0 5px; }
   .shell .draghint { width: max-content; max-width: 94%; white-space: normal; text-align: center; border-radius: 16px; }
   .shell .boardwrap { background: #242d33; }
@@ -925,8 +923,6 @@ static string STYLE = """
   }
   @media (max-height: 670px) {
     .shell .boardcol { gap: 4px; }
-    .shell .piece { display: none; }
-    .shell .piece.warning { display: block; }
     .shell canvas.board { height: clamp(205px, min(100dvh - 286px - var(--bottom), 160vw - 76px), 370px); }
     .shell .boardcol .help { display: none; }
     .shell .boardwrap.ended canvas.board { min-height: 330px; }
@@ -3546,14 +3542,15 @@ export async i32 main(Page page) {
         aimLayer.attr("class", "aimlayer hidden");
       }
       pieceLine.attr("class", ending ? "piece warning" : "piece");
-      if (over) {
+      // Use the verdict row for live feedback so aiming never moves the controls.
+      if (over || k < 0) {
         pieceLine.text("");
-      } else if (k >= 0) {
-        // The live estimate is the greedy one: looking ahead from every placement as the pointer moves would lag.
-        string verdictNow = best >= 0 ? (k == best ? " · the model's choice" : " · the model prefers the outline") : "";
-        pieceLine.text("Piece \{pieceName(piece)} · \{ps.len()} placements" + (ending ? " · in the red zone: ends the game" : "") + verdictNow);
+      } else if (ending) {
+        pieceLine.text("Red zone · This move ends the game");
+      } else if (best >= 0) {
+        pieceLine.text(k == best ? "The model’s choice" : "The model prefers the outline");
       } else {
-        pieceLine.text("Piece \{pieceName(piece)} · \{ps.len()} placements");
+        pieceLine.text("");
       }
       hintButton.attr("class", aiLevel >= 0 || roomOn ? "hidden" : (hint ? "on" : ""));
       hudScore.text(thousands(board.score));
