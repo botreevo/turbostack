@@ -2055,9 +2055,12 @@ export async i32 main(Page page) {
   regionsBox.on("change", Listen.none(), (ElementEvent e) => { regionsOn = !regionsOn; devChanged = true; });
   pauseButton.on("click", Listen.none(), (ElementEvent e) => { pauseAsked = true; });
   // Asked here, in the tap's own handler, since a browser opens its share sheet only just after one. Only a copied
-  // link needs saying: the share sheet says the rest itself.
+  // link needs saying: the share sheet says the rest itself. On the coach's own server the front door is the coach,
+  // so it shares "./", resolved against this page: the installed app and About's Play link both open coach.html,
+  // and the address would share that. On the pages site the front door is the duel, so there it shares the address.
+  bool sharesRoot = false;
   shareButton.on("click", Listen.none(), (ElementEvent e) => {
-    Ticket<string> shared = page.share("", "TurboStack: stack the pieces, clear 130 lines, and see how an AI rates every move.");
+    Ticket<string> shared = page.share(sharesRoot ? "./" : "", "TurboStack: stack the pieces, clear 130 lines, and see how an AI rates every move.");
     when(shared, () => {
       if (shared.value() != "copied") { return; }
       shareLabel.text("Link copied");
@@ -2224,6 +2227,7 @@ export async i32 main(Page page) {
     string said = me.isOk() && me.ok()!.status == 200 ? me.ok()!.text() : "";
     string held = jsonField(said, "sharing");
     coachServer = held == "true" || held == "false";
+    sharesRoot = coachServer;
     if (coachServer) {
       sharing = held == "true";
       code = sharing ? jsonField(said, "code") : "";
