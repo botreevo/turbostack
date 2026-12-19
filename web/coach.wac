@@ -8,8 +8,8 @@
 // **Choosing a placement.** The game is placements, not falling pieces, so there is no gravity and no clock: the ghost
 // is the legal placement whose cells' centre is nearest the pointer, and pointing under an overhang finds the tucks
 // there. Shift or the wheel steps through the next-nearest; a click drops it. A finger moves the aim rather
-// than being it: the aim starts at the bottom centre, a drag from anywhere on the board moves it by as much as the
-// finger moves, and it stays where it is left, from piece to piece, so the finger never hides the ghost; a tap anywhere
+// than being it: the aim starts at the bottom centre, a drag from anywhere on the board moves it along the drag
+// direction with a gentle start, and it stays where it is left, from piece to piece, so the finger never hides the ghost; a tap anywhere
 // on the board places it. The aim is drawn as a point with a faint line to the ghost's centre, for
 // the mouse too.
 //
@@ -1164,6 +1164,10 @@ export async i32 main(Page page) {
   Element regionsBox = regionsLabel.append("input");
   regionsBox.attr("type", "checkbox");
   regionsLabel.appendText(" Show aim regions");
+  Element curveLabel = devBox.append("label");
+  Element curveBox = curveLabel.append("input");
+  curveBox.attr("type", "checkbox");
+  curveLabel.appendText(" Curved touch drag");
   Element install = preferences.append("section");
   install.attr("class", "card install-card");
   install.append("h2").text("Install TurboStack");
@@ -1643,10 +1647,10 @@ export async i32 main(Page page) {
   bool introPlayAsked = false;
   // The red-zone question: asked once, then never again (kept in the browser's storage where there is some).
   bool redOK = false;
-  // The dev options (`?dev`): the aim's targets spread apart — on, unless turned off there — and each placement's
-  // region drawn.
+  // Normal play always uses these defaults. Only ?dev loads saved overrides.
   bool spreadOn = true;
   bool regionsOn = false;
+  bool curveOn = true;
   bool devChanged = false;
   bool redAskOpen = false;
   i32 redAskK = -1;
@@ -1735,10 +1739,19 @@ export async i32 main(Page page) {
     }
   };
   f64 cellPx = CELL as f64;
-  // The finger's aim: where it was when the finger went down, moved as far as the finger has, kept on the board.
+  // Scale total displacement from touch-down, so backtracking retraces the same path.
   fn<void()> fingerAim = () => {
-    f64 i = aimI0 + (fingerY - fingerY0) / cellPx;
-    f64 j = aimJ0 + (fingerX - fingerX0) / cellPx;
+    f64 di = (fingerY - fingerY0) / cellPx;
+    f64 dj = (fingerX - fingerX0) / cellPx;
+    f64 scale = 1.0;
+    if (curveOn) {
+      f64 r = (di * di + dj * dj).sqrt();
+      // After a 0.1-cell dead zone, the slope rises from 0 to 1.5 over one cell.
+      f64 d = r - 0.1;
+      scale = d <= 0.0 ? 0.0 : (d < 1.0 ? 0.75 * d * d : 1.5 * d - 0.75) / r;
+    }
+    f64 i = aimI0 + di * scale;
+    f64 j = aimJ0 + dj * scale;
     f64 top = AIM_TOP as f64;
     f64 bottom = (TOP_ROW + ROWS) as f64 - 0.01;
     aim(i < top ? top : (i > bottom ? bottom : i), j < 0.0 ? 0.0 : (j > 9.99 ? 9.99 : j));
@@ -1869,6 +1882,7 @@ export async i32 main(Page page) {
   app.on("pointermove", Listen.none(), (ElementEvent e) => { if (e.target.tag != "canvas") { mouseX = -1.0; } });
   hintButton.on("click", Listen.none(), (ElementEvent e) => { if (aiLevel < 0 && !roomOn) { hint = !hint; dirty = true; } });
   // A checkbox's input event carries its value, not whether it is checked, so each change flips what is kept.
+  curveBox.on("change", Listen.none(), (ElementEvent e) => { curveOn = !curveOn; devChanged = true; });
   spreadBox.on("change", Listen.none(), (ElementEvent e) => { spreadOn = !spreadOn; devChanged = true; });
   regionsBox.on("change", Listen.none(), (ElementEvent e) => { regionsOn = !regionsOn; devChanged = true; });
   pauseButton.on("click", Listen.none(), (ElementEvent e) => { pauseAsked = true; });
@@ -1986,8 +2000,7 @@ export async i32 main(Page page) {
 
   // A coach server, if one served this page: only its `/api/me` answers with "sharing". A page opened from a disk has
   // no origin, and a static site answers 404, so either way accounts are never offered.
-  // `?dev` in the address shows the dev options, as they were last left; without it the aim's targets are spread and
-  // no regions are drawn.
+  // Show the saved options only with `?dev` in the address.
   Result<Site, string> site = await Site.of(page.sys);
   string address = site.isOk() ? site.ok()!.address : "";
   i32 queryAt = address.indexOf("?");
@@ -1997,6 +2010,8 @@ export async i32 main(Page page) {
     string devPrefs = string.fromBytes((await page.sys.readFile("coach-dev.txt")).orElse(u8[]()));
     spreadOn = devPrefs.indexOf("nospread") < 0;
     regionsOn = devPrefs.indexOf("regions") >= 0;
+    curveOn = devPrefs.indexOf("linear") < 0;
+    curveBox.prop("checked", curveOn ? "true" : "false");
     spreadBox.prop("checked", spreadOn ? "true" : "false");
     regionsBox.prop("checked", regionsOn ? "true" : "false");
   }
@@ -2146,7 +2161,10 @@ export async i32 main(Page page) {
       targets = spreadOn ? spreadOut(centres) : centres;
       regionMap = i32[]();
       dirty = true;
-      if (canSave) { await page.sys.writeFile("coach-dev.txt", ((spreadOn ? "spread" : "nospread") + (regionsOn ? " regions" : "")).toBytes()); }
+      if (canSave) {
+        string prefs = (spreadOn ? "spread" : "nospread") + (regionsOn ? " regions" : "") + (curveOn ? "" : " linear");
+        await page.sys.writeFile("coach-dev.txt", prefs.toBytes());
+      }
     }
     // A mode chosen from the menu starts a new game in it.
     // A match chosen, or left, starts a new game; a timer is put on or off the game under way.
