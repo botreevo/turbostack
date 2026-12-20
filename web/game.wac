@@ -984,7 +984,146 @@ static string STYLE = """
     .playing .boardcol > * { flex-shrink: 0; }
     .shell.analysis .panel { max-width: 34rem; }
   }
+  /* **A room's match, played**: the board as big as the screen lets it be and nothing over it. What the race is for
+     now is said in the board's red zone; the others' boards are a strip under it, or beside it on a wide screen. One
+     medal, for the place being raced for, sits on the corner of whoever leads for it and moves when that changes;
+     every other board carries only its place as a number. Every size here is worked out from the screen's, so the
+     medal can be put on a board by naming the board (`--i` and its column and row), with nothing measured. */
+  .zoneline, .zonebar, .mychip, .raceline, .medal, .rival .rank, .actions .icon, .actions .racemenu { display: none; }
+  .shell.race nav.top, .shell.race .tabs, .race .hud, .race .match, .race .piece, .race .quick, .shell.race .boardcol .help,
+  .race .view-title, .race .panel > :not(.rivalcard), .race .rivalcard h2, .race .rivalcard .note, .race .placecue,
+  .race .actions .word { display: none; }
+  .shell.race .panel, .shell.race .boardcol, .shell.race .rivalcard, .shell.race .rivals, .shell.race .actions { display: contents; }
+  .shell.race .layout {
+    position: fixed; inset: 0; z-index: 5; display: block; padding: 0; overflow: hidden; background: var(--bg);
+    --st: env(safe-area-inset-top, 0px); --sb: env(safe-area-inset-bottom, 0px);
+    --H: calc(100dvh - var(--st) - var(--sb));
+    --strip: clamp(120px, 17dvh, 210px);
+    --bh: min(var(--H) - 24px - var(--strip), (100vw - 40px) * 1.6);
+    --bw: calc(var(--bh) * .625);
+    --bx: calc((100vw - var(--bw)) / 2);
+    --by: calc(8px + var(--st));
+    --gap: 8px; --lab: 0px;
+    --x0: 18px; --y0: calc(var(--by) + var(--bh) + 16px);
+    --tw: min((var(--H) - var(--bh) - 48px) / 1.6, (100vw - 96px - (var(--n) - 1) * 8px) / var(--n));
+  }
+  .shell.race .boardwrap { position: absolute; left: var(--bx); top: var(--by); margin: 0; }
+  .shell.race .boardwrap canvas.board { height: var(--bh); min-height: 0; }
+  .race .zoneline { display: flex; position: absolute; z-index: 2; left: 0; right: 0; top: 0; height: 6.25%; align-items: center;
+                    justify-content: flex-end; padding: 0 10px; font-weight: 700; font-size: 14px; color: #f6ddd6;
+                    white-space: nowrap; overflow: hidden; pointer-events: none; }
+  .race .zonebar { display: block; position: absolute; z-index: 2; left: 0; top: 0; height: 4px; background: #f6ddd6;
+                   pointer-events: none; transition: width .3s linear; }
+  .race .zonebar.hot, .raceline .fill.hot { background: #e0623f; }
+  .race .mychip { display: block; position: absolute; z-index: 3; left: -11px; top: -10px; width: 28px; height: 28px; border-radius: 50%;
+                  background: #d6ccb2; color: #242d33; box-shadow: 0 0 0 2px #3d484c; text-align: center; pointer-events: none;
+                  font: 800 20px/28px RallyDisplay, sans-serif; }
+  .race .mychip.hidden { display: none; }
+  .race .rival, .race .medal { --c: var(--i); --r: 0; }
+  .race .rival { position: absolute; display: block; width: var(--tw); opacity: 1;
+                 left: calc(var(--x0) + var(--c) * (var(--tw) + var(--gap)));
+                 top: calc(var(--y0) + var(--r) * (var(--tw) * 1.6 + var(--lab))); }
+  .race .rival canvas { width: var(--tw); height: calc(var(--tw) * 1.6); border-radius: 3px; box-shadow: 0 0 0 2px #3d484c; }
+  .race .rival.led canvas { box-shadow: 0 0 0 2px var(--accent); }
+  .race .rival.placed canvas, .race .rival.away canvas { filter: brightness(.5); }
+  .race .rival div { flex-direction: row; justify-content: space-between; gap: 4px; margin-top: 3px; font-size: 11px; line-height: 14px;
+                     white-space: nowrap; overflow: hidden; }
+  .race .rival b { font-size: 11px; }
+  .race .rival div span { display: none; }
+  .race .rival .rank { display: block; position: absolute; left: 2px; top: 2px; min-width: 14px; height: 14px; border-radius: 7px;
+                       padding: 0 2px; background: #d6ccb2; color: #242d33; text-align: center; font: 700 12px/14px RallyDisplay, sans-serif; }
+  .race .rival.led .rank { display: none; }
+  .rank.p1, .medal.p1 .face { background: #e6b422; color: #3d2c00; }
+  .rank.p2, .medal.p2 .face { background: #cfd4d8; color: #2a3138; }
+  .rank.p3, .medal.p3 .face { background: #cd8a52; color: #3a1e08; }
+  .rank.p4, .medal.p4 .face { background: #56616b; color: #f4ecd8; }
+  .race .medal { display: block; position: absolute; z-index: 6; pointer-events: none; --d: clamp(20px, var(--tw) * .45, 34px);
+                 width: var(--d); height: var(--d);
+                 left: calc(var(--x0) + var(--c) * (var(--tw) + var(--gap)) - 7px);
+                 top: calc(var(--y0) + var(--r) * (var(--tw) * 1.6 + var(--lab)) - 7px);
+                 transition: left .7s cubic-bezier(.3, 1.25, .5, 1), top .7s cubic-bezier(.3, 1.25, .5, 1), width .3s, height .3s; }
+  .race .medal.me { --d: 44px; left: calc(var(--bx) - 11px); top: calc(var(--by) - 4px); }
+  .race .medal.hidden { display: none; }
+  .medal::before { content: ""; position: absolute; inset: -4px; border-radius: 50%; box-shadow: 0 1px 3px rgb(0 0 0 / .35);
+                   background: conic-gradient(var(--accent) var(--hold, 0%), #faf3df 0); }
+  .medal .face { position: absolute; inset: 0; border-radius: 50%; display: grid; place-items: center;
+                 box-shadow: inset 0 0 0 2px rgb(255 255 255 / .5), 0 0 0 1.5px currentColor;
+                 font: 800 calc(var(--d) * .62) / 1 RallyDisplay, sans-serif; }
+  @keyframes medalhold { 50% { transform: scale(1.12); } }
+  .medal.holding { animation: medalhold .8s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { .race .medal { transition: none; animation: none; } }
+  .shell.race .actions button { position: absolute; right: 16px; top: calc(var(--y0) - 4px); width: 52px; height: 48px; min-height: 0;
+                                padding: 0; flex: none; }
+  .shell.race .actions button.racemenu { display: block; top: calc(var(--y0) + 52px); font-size: 20px; letter-spacing: 1px; }
+  .shell.race .actions button.hidden { display: none; }
+  .race .actions .icon { display: block; margin: 0 auto; }
+  .raceline { flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  .raceline b { display: none; font: 800 26px/1 RallyDisplay, sans-serif; }
+  .raceline .say { flex: 1; min-width: 0; font-weight: 700; font-size: 15px; line-height: 30px; white-space: nowrap; overflow: hidden;
+                   text-overflow: ellipsis; }
+  .raceline .bar { flex: 0 0 100%; height: 4px; border-radius: 2px; background: #ddd2b6; }
+  .raceline .fill { height: 100%; border-radius: 2px; background: #242d33; transition: width .3s linear; }
+  /* The menu: everything the match's screen leaves out, over it, until the board is touched. */
+  .shell.race.menu nav.top { display: flex; position: fixed; z-index: 9; left: 0; right: 0; top: 0; background: var(--bg);
+                             padding: calc(6px + env(safe-area-inset-top, 0px)) 12px 6px; box-shadow: 0 2px 12px rgb(0 0 0 / .3); }
+  .shell.race.menu .tabs { display: flex; position: fixed; z-index: 9; left: 0; right: 0; bottom: 0; width: auto; background: var(--bg);
+                           padding: 6px 12px calc(6px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -2px 12px rgb(0 0 0 / .3); }
+  /* A screen wider than a board and its strip: the board the screen's height, the others in rows beside it. */
+  @media (min-aspect-ratio: 9/10) {
+    .shell.race .layout {
+      --bh: calc(var(--H) - 16px);
+      --pw: min(100vw - var(--bw) - 56px, max(420px, var(--bh) * 1.1));
+      --bx: max(16px, (100vw - var(--bw) - 24px - var(--pw)) / 2);
+      --px: calc(var(--bx) + var(--bw) + 24px);
+      --gap: 12px; --lab: 30px; --x0: var(--px); --y0: calc(var(--by) + 58px);
+      --aw: var(--pw); --ah: calc(var(--H) - 136px);
+      --tw: min(240px, (var(--aw) - (var(--kw) - 1) * 12px) / var(--kw), (var(--ah) - var(--jw) * 30px) / var(--jw) / 1.6);
+    }
+    .race .rival, .race .medal { --c: var(--cw); --r: var(--rw); }
+    .race .zoneline, .race .zonebar { display: none; }
+    .race .raceline { display: flex; position: absolute; left: var(--px); top: var(--by); width: var(--pw); }
+    .race .raceline .say { font-size: clamp(15px, 1.3vw, 20px); }
+    .race .rival div span.score { display: inline; font-size: 11px; color: var(--muted); }
+    .shell.race .actions button { right: auto; left: calc(var(--px) + var(--pw) - 112px); top: calc(var(--by) + var(--H) - 68px); }
+    .shell.race .actions button.racemenu { left: calc(var(--px) + var(--pw) - 52px); top: calc(var(--by) + var(--H) - 68px); }
+  }
+  @media (min-aspect-ratio: 9/10) and (max-height: 480px) {
+    .shell.race .layout { --aw: calc(var(--pw) - 64px); --ah: calc(var(--H) - 74px); }
+    .shell.race .actions button { left: calc(var(--px) + var(--pw) - 52px); top: var(--y0); }
+    .shell.race .actions button.racemenu { top: calc(var(--y0) + 58px); }
+  }
+  /* **Once you have finished** (placed, or topped out) the screen is the others' boards, and yours a thumbnail. */
+  .shell.race.watching .layout {
+    --gap: 12px; --lab: 30px; --px: 16px; --pw: calc(100vw - 32px);
+    --tw: min(320px, (100vw - 32px - (var(--kp) - 1) * 12px) / var(--kp), (var(--H) - 132px - var(--jp) * 30px) / var(--jp) / 1.6);
+    --x0: calc((100vw - var(--kp) * var(--tw) - (var(--kp) - 1) * 12px) / 2); --y0: calc(var(--by) + 58px);
+  }
+  .race.watching .rival, .race.watching .medal { --c: var(--cp); --r: var(--rp); }
+  .shell.race.watching .boardwrap { left: 16px; top: auto; bottom: calc(14px + var(--sb)); border-radius: 3px; box-shadow: 0 0 0 2px #3d484c;
+                                    pointer-events: none; }
+  .shell.race.watching .boardwrap canvas.board { height: 48px; min-height: 0; filter: brightness(.6); border-radius: 3px; }
+  .shell.race.watching .boardwrap > :not(canvas) { display: none; }
+  .shell.race.watching .medal.me { --d: 22px; left: 9px; top: auto; bottom: calc(47px + var(--sb)); }
+  .shell.race.watching .raceline { display: flex; position: absolute; left: 16px; top: var(--by); width: calc(100vw - 32px); }
+  .race.watching .raceline b { display: block; }
+  .race.watching .raceline .say { text-align: right; font-size: 13px; }
+  .race.watching .rival div span.score { display: inline; font-size: 11px; color: var(--muted); }
+  .shell.race.watching .actions button { display: none; }
+  .shell.race.watching .actions button.racemenu { display: block; left: auto; right: 16px; top: auto; bottom: calc(14px + var(--sb)); }
+  @media (min-aspect-ratio: 9/10) {
+    .shell.race.watching .layout {
+      --tw: min(320px, (100vw - 32px - (var(--kv) - 1) * 12px) / var(--kv), (var(--H) - 132px - var(--jv) * 30px) / var(--jv) / 1.6);
+      --x0: calc((100vw - var(--kv) * var(--tw) - (var(--kv) - 1) * 12px) / 2);
+    }
+    .race.watching .rival, .race.watching .medal { --c: var(--cv); --r: var(--rv); }
+  }
 """;
+
+/** The place a room's match is racing for, as its line names it: the first three are medals. */
+string medalName(i32 place) {
+  if (place >= 1 && place <= 3) { return ["Gold", "Silver", "Bronze"][place - 1]; }
+  return "\{ordinal(place)} place";
+}
 
 /**
  * The match AI's move: of `piece`'s placements on `b`, the one the judge would choose — ranked by head 0, the three
@@ -1323,6 +1462,13 @@ export async i32 main(Page page) {
   pauseCoarse.text(" · tap to resume");
   Element bigCount = boardWrap.append("div");
   bigCount.attr("class", "bigcount hidden");
+  // A room's match (`.race`): what is being raced for, in the board's red zone, and your place on its corner.
+  Element zoneLine = boardWrap.append("div");
+  zoneLine.attr("class", "zoneline");
+  Element zoneBar = boardWrap.append("div");
+  zoneBar.attr("class", "zonebar");
+  Element myChip = boardWrap.append("div");
+  myChip.attr("class", "mychip hidden");
   Element endCard = boardWrap.append("div");
   endCard.attr("class", "endcard hidden");
   Element endTitle = endCard.append("h3");
@@ -1377,6 +1523,20 @@ export async i32 main(Page page) {
   rivalsBox.attr("class", "rivals");
   Element roomNote = roomCard.append("p");
   roomNote.attr("class", "note");
+  // The same line where there is room beside the board, and once you have finished; and the medal being raced for.
+  Element raceLine = layout.append("div");
+  raceLine.attr("class", "raceline");
+  Element raceResult = raceLine.append("b");
+  Element raceSay = raceLine.append("span");
+  raceSay.attr("class", "say");
+  Element raceFill = raceLine.append("div");
+  raceFill.attr("class", "bar");
+  raceFill = raceFill.append("div");
+  raceFill.attr("class", "fill");
+  Element medal = layout.append("div");
+  medal.attr("class", "medal hidden");
+  Element medalFace = medal.append("span");
+  medalFace.attr("class", "face");
   Element aiCard = panel.append("section");
   aiCard.attr("class", "card hidden");
   Element aiTitle = aiCard.append("h2");
@@ -1651,10 +1811,24 @@ export async i32 main(Page page) {
   inner.attr("class", "actions");
   inner.append("span").attr("class", "placecue");
   Element rotateButton = inner.append("button");
-  rotateButton.text("Rotate");
+  Element rotateWord = rotateButton.append("span");
+  rotateWord.attr("class", "word");
+  rotateWord.text("Rotate");
+  rotateButton.attr("aria-label", "Rotate");
+  // Drawn in pixels, as the share button's is.
+  Element rotateIcon = rotateButton.append("svg");
+  rotateIcon.attr("class", "icon");
+  rotateIcon.attr("width", "24");
+  rotateIcon.attr("height", "24");
+  rotateIcon.attr("aria-hidden", "true");
+  svgPart(rotateIcon, "path", ["d", "M20 12a8 8 0 1 1-2.6-5.9M20 3.5v5h-5", "fill", "none", "stroke", "currentColor", "stroke-width", "2.4", "stroke-linecap", "round", "stroke-linejoin", "round"]);
   rotateButton.attr("title", "Rotate clockwise and hold this orientation until placement");
   Element helpButton = inner.append("button");
   helpButton.text("Help");
+  Element raceMenuButton = inner.append("button");
+  raceMenuButton.attr("class", "racemenu");
+  raceMenuButton.attr("aria-label", "Menu");
+  raceMenuButton.text("⋯");
   Element pauseButton = top.append("button");
   pauseButton.attr("aria-label", "Pause");
   Element pauseIcon = pauseButton.append("span");
@@ -1730,6 +1904,15 @@ export async i32 main(Page page) {
   string roomScreen = "";
   bool rivalsChanged = true;
   Element[] rivalCanvases = Element[]();
+  Element[] rivalTiles = Element[]();
+  Element[] rivalRanks = Element[]();
+  string[] rivalLooks = string[]();
+  // A room's match on the screen (`.race`): its menu open, and what was last written of it.
+  bool raceMenu = false;
+  string shellShown = "";
+  string medalShown = "";
+  string raceShown = "";
+  i32[] raceCols = [1, 1, 1];
   Element[] rivalScores = Element[]();
   Element[] rivalStatus = Element[]();
   i32[] rivalSeats = i32[]();
@@ -1935,6 +2118,7 @@ export async i32 main(Page page) {
     }
   });
   canvas.on("pointerdown", Listen.keys("* capture"), (ElementEvent e) => {
+    if (raceMenu) { raceMenu = false; dirty = true; }
     // A press on the paused board resumes, and does nothing else.
     if (paused) {
       pauseAsked = true;
@@ -2010,7 +2194,9 @@ export async i32 main(Page page) {
     buttons[view].attr("aria-pressed", "false");
     view = next;
     buttons[view].attr("aria-pressed", "true");
-    main.attr("class", "shell " + views[view]);
+    shellShown = "shell " + views[view];
+    raceMenu = false;
+    main.attr("class", shellShown);
     dirty = true;
   };
   for (i32 x = 0; x < buttons.len(); x++) {
@@ -2098,6 +2284,7 @@ export async i32 main(Page page) {
   // The mouse off the board: no ring.
   app.on("pointermove", Listen.none(), (ElementEvent e) => { if (e.target.tag != "canvas") { mouseX = -1.0; } });
   helpButton.on("click", Listen.none(), (ElementEvent e) => { openHelp(); });
+  raceMenuButton.on("click", Listen.none(), (ElementEvent e) => { raceMenu = !raceMenu; dirty = true; });
   dragPick.on("input", Listen.none(), (ElementEvent e) => { dragMode = e.value; devChanged = true; });
   spreadBox.on("change", Listen.none(), (ElementEvent e) => { spreadOn = !spreadOn; devChanged = true; });
   regionsBox.on("change", Listen.none(), (ElementEvent e) => { regionsOn = !regionsOn; devChanged = true; });
@@ -3115,6 +3302,7 @@ export async i32 main(Page page) {
     i32 roomRight = -1;
     f64 roomLead = 0.0;
     f64 roomMs = room.ms(now);
+    i32 raceNow = 0;
     if (roomOn) {
       bool seated = room.you >= 0 && room.you < room.seats.len();
       // Your own seat is kept as the board is: the referee's word for a move comes a moment after it is made.
@@ -3168,7 +3356,7 @@ export async i32 main(Page page) {
 
       // The others, best first: remade when who is here or who is placed changes, redrawn as their boards do.
       bool shown = room.state != UNHEARD && room.seats.len() > 0 && room.state != LOBBY;
-      roomCard.attr("class", shown ? "card" : "card hidden");
+      roomCard.attr("class", shown ? "card rivalcard" : "card rivalcard hidden");
       if (room.changed || rivalsChanged) {
         room.changed = false;
         rivalsChanged = false;
@@ -3180,11 +3368,24 @@ export async i32 main(Page page) {
         rivalCanvases = Element[].filled(rivalSeats.len(), rivalsBox);
         rivalScores = Element[].filled(rivalSeats.len(), rivalsBox);
         rivalStatus = Element[].filled(rivalSeats.len(), rivalsBox);
+        rivalTiles = Element[].filled(rivalSeats.len(), rivalsBox);
+        rivalRanks = Element[].filled(rivalSeats.len(), rivalsBox);
+        rivalLooks = string[].filled(rivalSeats.len(), "");
+        // How many to a row in each of the match's layouts (`.race`): beside the board, and with yours finished on a
+        // tall screen and on a wide one. Under the board they are one row.
+        i32 n = rivalSeats.len() > 0 ? rivalSeats.len() : 1;
+        i32 kw = n <= 3 ? n : (n + 1) / 2;
+        i32 kp = n <= 1 ? 1 : (n <= 4 ? 2 : 3);
+        i32 kv = n <= 4 ? n : (n + 1) / 2;
+        raceCols = [kw, kp, kv];
+        layout.attr("style", "--n: \{n}; --kw: \{kw}; --jw: \{(n + kw - 1) / kw}; --kp: \{kp}; --jp: \{(n + kp - 1) / kp}; --kv: \{kv}; --jv: \{(n + kv - 1) / kv}");
         for (i32 x = 0; x < rivalSeats.len(); x++) {
           Rival r = room.seats.get(rivalSeats[x]);
           Element tile = rivalsBox.append("div");
-          tile.attr("class", r.here || r.place > 0 ? "rival" : "rival away");
+          tile.attr("style", "--i: \{x}; --cw: \{x % kw}; --rw: \{x / kw}; --cp: \{x % kp}; --rp: \{x / kp}; --cv: \{x % kv}; --rv: \{x / kv}");
+          rivalTiles[x] = tile;
           rivalCanvases[x] = tile.append("canvas");
+          rivalRanks[x] = tile.append("span");
           Element words = tile.append("div");
           words.append("b").text(nameOf(r));
           rivalScores[x] = words.append("span");
@@ -3192,6 +3393,7 @@ export async i32 main(Page page) {
           rivalStatus[x] = words.append("span");
           r.stale = true;
         }
+        medalShown = "";
         roomTitle.text("Room \{roomCode} · \{room.seats.len()} players");
         roomNote.text("");
         showLink(roomNote, "watch#\{roomCode}", "Watch this room on another screen →");
@@ -3204,6 +3406,70 @@ export async i32 main(Page page) {
         rivalScores[x].text(thousands(r.shown()) + (r.handicap != 1.0 ? " " + r.scaled() : ""));
         rivalStatus[x].text(r.place > 0 ? "\{ordinal(r.place)} place" : ("\{r.board.linesCleared} lines" + (r.over ? " · topped out" : (r.here ? "" : " · away"))));
         rivalStatus[x].attr("class", r.place > 0 ? "placed" : "");
+      }
+
+      // **The match on the screen** (`.race`): each board's place, the medal on whoever leads for the place being
+      // raced for, and the line that says so. Once you are placed or topped out, the others' boards take the screen.
+      raceNow = seated && view == 0 && !introOpen && (room.state == COUNTING || room.state == PLAYING) ? (myPlace > 0 || over ? 2 : 1) : 0;
+      i32 prizeNow = room.placed() + 1;
+      i32 holder = order.len() >= 2 ? order[0] : -1;
+      i32[] placing = room.ranked();
+      i32 myRank = 0;
+      for (i32 x = 0; x < placing.len(); x++) { if (placing[x] == room.you) { myRank = x + 1; } }
+      string medalNow = "medal hidden";
+      string medalAt = "";
+      f64 held = room.leader >= 0 ? (roomMs - room.leadSince) / HOLD_MS : 0.0;
+      if (held > 1.0) { held = 1.0; }
+      if (held < 0.0) { held = 0.0; }
+      for (i32 x = 0; x < rivalSeats.len(); x++) {
+        Rival r = room.seats.get(rivalSeats[x]);
+        i32 rank = 0;
+        for (i32 y = 0; y < placing.len(); y++) { if (placing[y] == rivalSeats[x]) { rank = y + 1; } }
+        string look = "\{rank} \{r.place} \{r.here} \{rivalSeats[x] == holder}";
+        if (rivalSeats[x] == holder) { medalAt = "--i: \{x}; --cw: \{x % raceCols[0]}; --rw: \{x / raceCols[0]}; --cp: \{x % raceCols[1]}; --rp: \{x / raceCols[1]}; --cv: \{x % raceCols[2]}; --rv: \{x / raceCols[2]}"; }
+        if (look == rivalLooks[x]) { continue; }
+        rivalLooks[x] = look;
+        rivalTiles[x].attr("class", "rival" + (r.here || r.place > 0 ? "" : " away") + (r.place > 0 ? " placed" : "") + (rivalSeats[x] == holder ? " led" : ""));
+        rivalRanks[x].text("\{rank}");
+        rivalRanks[x].attr("class", r.place > 0 ? "rank p\{r.place < 4 ? r.place : 4}" : "rank");
+      }
+      if (raceNow > 0 && holder >= 0 && (holder == room.you || medalAt.len() > 0)) {
+        medalNow = "medal p\{prizeNow < 4 ? prizeNow : 4}" + (holder == room.you ? " me" : "") + (room.leader >= 0 ? " holding" : "");
+      }
+      if (medalNow + medalAt != medalShown) {
+        medalShown = medalNow + medalAt;
+        medal.attr("class", medalNow);
+        medalFace.text("\{prizeNow}");
+      }
+      medal.attr("style", medalAt + (medalAt.len() > 0 ? "; " : "") + "--hold: \{(held * 100.0).floor()}%");
+      string raceText = "";
+      f64 raceShare = 0.0;
+      if (roomSock.len() == 0 && roomWanted) {
+        raceText = "Connection lost · trying again";
+      } else if (room.state == COUNTING) {
+        raceText = "Get ready";
+      } else if (holder >= 0) {
+        f64 ahead = room.leadOf(order[0], order[1], roomMs);
+        raceShare = ahead / LEAD_MS;
+        if (raceShare > 1.0) { raceShare = 1.0; }
+        if (raceShare < 0.0) { raceShare = 0.0; }
+        string first = order[0] == room.you ? "you" : nameOf(room.seats.get(order[0]));
+        string next = order[1] == room.you ? "you" : nameOf(room.seats.get(order[1]));
+        raceText = "\{medalName(prizeNow)}: \{first} +\{(ahead / 1000.0).floor() as~ i32} s over \{next}"
+                  + (room.leader >= 0 ? " · hold \{(held * 10.0).floor() as~ i32}/10" : "");
+      }
+      string raceKey = "\{raceNow} \{raceText} \{(raceShare * 100.0).floor()} \{room.leader >= 0} \{myRank} \{holder == room.you} \{myPlace}";
+      if (raceNow > 0 && raceKey != raceShown) {
+        raceShown = raceKey;
+        zoneLine.text(raceText);
+        raceSay.text(raceText);
+        zoneBar.attr("style", "width: \{(raceShare * 100.0).floor()}%");
+        zoneBar.attr("class", room.leader >= 0 ? "zonebar hot" : "zonebar");
+        raceFill.attr("style", "width: \{(raceShare * 100.0).floor()}%");
+        raceFill.attr("class", room.leader >= 0 ? "fill hot" : "fill");
+        myChip.text("\{myRank}");
+        myChip.attr("class", raceNow == 1 && holder != room.you && myRank > 0 ? "mychip" : "mychip hidden");
+        raceResult.text(myPlace > 0 ? (myPlace < 4 ? "You took \{["gold", "silver", "bronze"][myPlace - 1]}" : "You came \{ordinal(myPlace)}") : "Topped out");
       }
 
       // The room's screen: asking for a room, then the room before its match; gone once the match starts.
@@ -3360,6 +3626,11 @@ export async i32 main(Page page) {
         bigText = "\{left > 0.0 ? left.ceil() as~ i32 : 0}";
         bigClass = room.leader == room.you ? "bigcount win" : "bigcount lose";
       }
+    }
+    string shellNow = "shell " + views[view] + (raceNow > 0 ? " race" : "") + (raceNow == 2 ? " watching" : "") + (raceNow > 0 && raceMenu ? " menu" : "");
+    if (shellNow != shellShown) {
+      shellShown = shellNow;
+      main.attr("class", shellNow);
     }
     bigCount.text(bigText);
     bigCount.attr("class", bigText.len() > 0 ? bigClass : "bigcount hidden");
