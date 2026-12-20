@@ -1,0 +1,29 @@
+player,mean,size
+TD8 width 128 seed 4,23139.84375,512
+TD8 width 128 seed 2,22882.6953125,512
+TD8 width 32 seed 4,22866.6015625,512
+TD8 width 128 seed 1,22821.484375,512
+TD8 width 128 seed 3,22636.953125,512
+TD8 width 64 seed 4,22636.1328125,512
+TD8 width 64 seed 1,22428.7109375,512
+TD8 width 64 seed 3,22362.4609375,512
+TD8 width 16 seed 3,22320.8984375,512
+TD8 width 64 seed 2,22252.734375,512
+TD4 width 16 seed 2,22234.0625,512
+Histogram width 16 seed 2,22149.0625,512
+TD4 width 16 seed 3,22129.8828125,512
+Histogram width 16 seed 1,22109.4140625,512
+Column width 32 seed 1,22098.7109375,512
+TD4 width 16 seed 1,21946.71875,512
+TD8 width 32 seed 1,21877.6171875,512
+TD8 width 16 seed 1,21786.5625,512
+Column width 32 seed 3,21647.109375,512
+TD4 width 16 seed 4,21411.5234375,512
+TD8 width 32 seed 3,21120.78125,512
+Column width 32 seed 2,21065.1171875,512
+TD8 width 16 seed 2,20982.34375,512
+Column width 32 seed 4,20969.9609375,512
+TD8 width 16 seed 4,20394.375,512
+TD8 width 32 seed 2,20037.9296875,512
+Best of each family (7),17872.8515625,512
+All 26,16954.609375,512

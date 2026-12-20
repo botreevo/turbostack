@@ -1,0 +1,167 @@
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// ---------------- board ----------------
+static const int GRIDS[28] = {
+  0x00F0, 0x2222, 0x00F0, 0x2222, 0x0660, 0x0660, 0x0660, 0x0660, 0x0E20, 0x44C0, 0x8E00, 0x6440,
+  0x0E80, 0xC440, 0x2E00, 0x4460, 0x06C0, 0x4620, 0x06C0, 0x4620, 0x0C60, 0x2640, 0x0C60, 0x2640,
+  0x0E40, 0x4C40, 0x4E00, 0x4640,
+};
+static int CELLS[28 * 8];
+static int FIRST[28];
+static const int LINE_SCORES[5] = {0, 40, 100, 300, 1200};
+
+static void initTables(void) {
+  for (int s = 0; s < 28; s++) {
+    int g = GRIDS[s], n = 0;
+    for (int k = 0; k < 16; k++)
+      if (g & (1 << (15 - k))) { CELLS[s * 8 + 2 * n] = k / 4; CELLS[s * 8 + 2 * n + 1] = k % 4; n++; }
+    int base = (s / 4) * 4;
+    FIRST[s] = s - base;
+    for (int r = 0; r < 4; r++) if (GRIDS[base + r] == g) { FIRST[s] = r; break; }
+  }
+}
+
+typedef struct {
+  uint32_t cols[10];
+  uint16_t rows[20];
+  int linesCleared, horizon, finished, score, tetrises;
+} Board;
+
+static int bitLength(uint32_t v) { return v ? 32 - __builtin_clz(v) : 0; }
+static int getCell(const Board *b, int i, int j) { return (b->rows[i] >> (9 - j)) & 1; }
+static void flip(Board *b, int i, int j) { b->rows[i] ^= 1 << (9 - j); b->cols[j] ^= 1u << (19 - i); }
+static inline int maxHeight(const Board *b) { int h = 0; for (int j = 0; j < 10; j++) { int x = bitLength(b->cols[j]); if (x > h) h = x; } return h; }
+
+static int solid(const Board *b, int i, int j) {
+  if (j < 0 || j >= 10 || i >= 20) return 1;
+  if (i < 0) return 0;
+  return getCell(b, i, j);
+}
+static int overlapsAt(const Board *b, int slot, int row, int col) {
+  for (int c = 0; c < 4; c++) if (solid(b, row + CELLS[slot * 8 + 2 * c], col + CELLS[slot * 8 + 2 * c + 1])) return 1;
+  return 0;
+}
+static void removeRow(Board *b, int i) {
+  for (int r = i; r >= 1; r--) b->rows[r] = b->rows[r - 1];
+  b->rows[0] = 0;
+  uint32_t keep = (1u << (19 - i)) - 1;
+  for (int j = 0; j < 10; j++) { uint32_t v = b->cols[j]; b->cols[j] = (~keep & (v >> 1)) | (keep & v); }
+}
+static void clearLines(Board *b) {
+  int n = 0;
+  for (int i = 0; i < 20; i++) if (b->rows[i] == 0x3FF) { removeRow(b, i); n++; }
+  b->score += LINE_SCORES[n];
+  if (n == 4) b->tetrises++;
+  b->linesCleared += n;
+
+}
+static Board after(const Board *src, int grid, int row, int col) {
+  Board b = *src;
+  for (int k = 0; k < 16; k++) {
+    if (!(grid & (1 << (15 - k)))) continue;
+    int i = row + k / 4;
+    if (i < 0) continue;
+    flip(&b, i, col + k % 4);
+  }
+  clearLines(&b);
+  for (int j = 0; j < 10; j++) if (20 - bitLength(b.cols[j]) < 5) b.finished = 1;
+  return b;
+}
+
+#define MAXC 1024
+// Share placement order between policy logits and materialized afterstates.
+static int placements(const Board *b, int piece, int *pg, int *pr, int *pc, int *h) {
+  int rest[2 * 200], nr = 0;
+  for (int j = 0; j < 10; j++) {
+    uint32_t v = b->cols[j];
+    int hh = bitLength(v);
+    h[j] = hh;
+    if (hh != 20) { rest[nr++] = 19 - hh; rest[nr++] = j; }
+    if (v == (1u << hh) - 1) continue;
+    for (int i = 21 - hh; i < 20; i++) {
+      int empty = (v & (1u << (19 - i))) == 0;
+      int floor = i == 19 || (v & (1u << (18 - i))) != 0;
+      if (empty && floor) { rest[nr++] = i; rest[nr++] = j; }
+    }
+  }
+  // Port of Board.recordedPlacements. For each distinct rotation and x, mark
+  // legal heights and seed every vertically unobstructed origin. A live board
+  // has five clear rows at spawn, so the piece can shift and rotate above it.
+  // Iterate legal down / left / right / clockwise / counterclockwise steps to
+  // closure. No upward moves or kicks. Sentinels prevent horizontal wrapping.
+  // Keep one-step reachability for stable ordering when values tie.
+  // Each bit is a grid origin at row 19-bit.
+  enum { S=14, mask=0xffffff };
+  unsigned legal[4*S]={0}, drop[4*S]={0}, reach[4*S]={0}, legacy[4*S]={0};
+  int turns=FIRST[piece*4+3]+1;
+  for(int r=0;r<turns;r++) for(int x=-2;x<=9;x++){
+    int k=r*S+x+3;
+    unsigned blocked=0;
+    for(int c=0;c<4;c++){
+      int t=(piece*4+r)*8+2*c, j=x+CELLS[t+1], dy=CELLS[t];
+      if(j<0 || j>=10){blocked=mask;break;}
+      blocked|=(b->cols[j]<<dy)|((1u<<dy)-1);
+    }
+    legal[k]=mask^blocked;
+    drop[k]=((unsigned)mask<<bitLength(blocked))&mask;
+  }
+  int changed;
+  for(int first=1;;first=0){
+    unsigned *from=first?drop:reach;
+    changed=0;
+    for(int r=0;r<turns;r++){
+      int cw=((r+1)%turns-r)*S, ccw=((r+turns-1)%turns-r)*S;
+      for(int k=r*S+1;k<(r+1)*S-1;k++){
+        unsigned here=from[k];
+        unsigned next=here|(legal[k]&((here>>1)|from[k-1]|from[k+1]|from[k+cw]|from[k+ccw]));
+        if(first)legacy[k]=next;
+        changed|=next!=here;
+        reach[k]=next;
+      }
+    }
+    if(!changed)break;
+  }
+  int n=0,extra=0, eg[MAXC],er[MAXC],ec[MAXC];
+  for(int r=0;r<turns;r++){
+    int slot=piece*4+r;
+    for(int c=slot*8;c<slot*8+8;c+=2) for(int p=0;p<nr;p+=2){
+      int row=rest[p]-CELLS[c],col=rest[p+1]-CELLS[c+1],k=r*S+col+3;
+      unsigned bit=1u<<(19-row);
+      if(!(reach[k]&bit))continue;
+      reach[k]^=bit;
+      if(n+extra>=MAXC)abort();
+      if(!(legacy[k]&bit)){eg[extra]=GRIDS[slot];er[extra]=row;ec[extra++]=col;continue;}
+      int i=n++;
+      pg[i]=GRIDS[slot];pr[i]=row;pc[i]=col;
+    }
+  }
+  // Append new landings after the historical prefix, preserving discovery order.
+  for(int i=0;i<extra;i++){
+    pg[n]=eg[i];pr[n]=er[i];pc[n++]=ec[i];
+  }
+  return n;
+}
+
+// Every board `piece` makes from `b`, in the original's order. Returns the count.
+static int choices(const Board *b, int piece, Board *out) {
+  int pg[MAXC], pr[MAXC], pc[MAXC], h[10];
+  int n = placements(b, piece, pg, pr, pc, h);
+  for (int k = 0; k < n; k++) out[k] = after(b, pg[k], pr[k], pc[k]);
+  return n;
+}
+
+// mulberry32
+typedef struct { uint32_t state; } Pieces;
+static double uniform(Pieces *p) {
+  p->state += 0x6D2B79F5u;
+  int32_t a = (int32_t)p->state;
+  int32_t t = (int32_t)((uint32_t)(a ^ (int32_t)((uint32_t)a >> 15)) * (uint32_t)(1 | a));
+  t = (int32_t)((uint32_t)t + (uint32_t)(t ^ (int32_t)((uint32_t)t >> 7)) * (uint32_t)(61 | t)) ^ t;
+  uint32_t v = (uint32_t)(t ^ (int32_t)((uint32_t)t >> 14));
+  return (double)v / 4294967296.0;
+}
+static int nextPiece(Pieces *p) { return (int)floor(uniform(p) * 7.0); }

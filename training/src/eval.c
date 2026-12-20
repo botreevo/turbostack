@@ -1,0 +1,64 @@
+#include "net.h"
+#ifndef PLAY_H
+#define PLAY_H 100
+#endif
+_Static_assert(PLAY_H>=1 && PLAY_H<=CAP, "choose a playing horizon within the model cap");
+static Net nets[64];static Table tab[64];static int count;
+static float value(Board b,int h){
+ if(b.finished||!h)return 0;
+ b.horizon=h;double total=0;
+ for(int j=0;j<count;j++){Cache c;total+=1000.f*forward(&b,nets+j,tab+j,&c);}
+ return total/count;
+}
+static Board play(Board b,int p,int h){
+ Board a[MAXC];int n=choices(&b,p,a);if(!n){b.finished=1;return b;}
+ int best=0;float v=-INFINITY;
+ for(int j=0;j<n;j++){
+  float u=(a[j].score-b.score)+value(a[j],h-1);
+  if(u>v){v=u;best=j;}
+ }
+ return a[best];
+}
+static void setup(int argc,char **argv){
+ initTables();initBasis();count=argc-2;assert(count>0 && count<=64);
+ for(int i=0;i<count;i++){
+  const char *path=argv[i+2];
+  FILE*f=fopen(path,"rb");assert(f&&fread(nets+i,sizeof(Net),1,f)==1&&fgetc(f)==EOF);fclose(f);
+  build(nets+i,tab+i);
+ }
+}
+
+#ifndef ONLYVAL
+int main(int argc,char **argv){
+ if(argc<3 || argc>66){fprintf(stderr,"usage: %s block model.bin [model.bin ...]\n",argv[0]);return 2;}
+ setup(argc,argv);FILE *f=stdout;
+ #if SWEEP
+ enum {P=40, races=512, replacement=6829901, start=62819001, raceSeed=34567801};
+#else
+ enum {P=8, races=256, replacement=72689201, start=93172210, raceSeed=47319980};
+#endif
+  int j=atoi(argv[1]);assert(j>=0 && j<1000000);
+ Pieces rng[P],rep={replacement+j};Board board[P]={0};
+ for(int i=0;i<P;i++)rng[i].state=start+j*P+i;
+ int points=0,quad=0,dead=0,rows=0;
+ for(int t=-1000;t<2500;t++){
+  int good[P],n=0;
+  for(int i=0;i<P;i++){
+   Board b=board[i],a=play(b,nextPiece(rng+i),PLAY_H);
+   if(t>=0){points+=a.score-b.score;quad+=a.score-b.score==1200;dead+=a.finished;rows+=maxHeight(&b);}
+   board[i]=a;if(!a.finished)good[n++]=i;
+  }
+  assert(n);
+  for(int i=0;i<P;i++)if(board[i].finished)board[i]=board[good[(int)(uniform(&rep)*n)]];
+  if(t>=0&&t%100==99){fprintf(f,"pop,%d,%d,%d,%d,%d\n",t,points,dead,quad,rows);points=dead=quad=rows=0;}
+ }
+ for(int i=0;i<races;i++){
+  Pieces r={raceSeed+j*races+i};Board b={0};
+  for(int h=PLAY_H;h>0&&!b.finished;h--)b=play(b,nextPiece(&r),h);
+  fprintf(f,"race,%d,%d,%d,%d,0\n",i,b.score,b.finished,b.tetrises);
+ }
+ fclose(f);
+}
+
+
+#endif

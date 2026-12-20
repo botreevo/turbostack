@@ -1,0 +1,7 @@
+/build*/
+/runs*/
+/replay/
+__pycache__/
+/legacy/split/bin/
+*.tmp
+*.o

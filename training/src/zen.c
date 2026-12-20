@@ -1,0 +1,104 @@
+#include "net.h"
+enum {Streams=64, N=1000};
+#include <time.h>
+static double now(void){struct timespec t;assert(!clock_gettime(CLOCK_MONOTONIC,&t));return t.tv_sec+1e-9*t.tv_nsec;}
+static float forecast(Board b,int n,float *survive){
+ if(b.finished || !n){
+  if(survive)*survive=!b.finished;
+  return 0;
+ }
+ b.horizon=n;
+ Cache c;
+ float pred=forward(&b,&s.target,&slow,&c);
+ if(survive)*survive=probability(&s.target,&c);
+ assert(isfinite(pred));
+ return 1000*pred;
+}
+static Board move(Board b,int piece,int future){
+ Board cand[MAXC];int n=choices(&b,piece,cand),best=0;
+ if(!n){b.finished=1;return b;}
+ float top=-INFINITY;
+ for(int i=0;i<n;i++){
+  float v=cand[i].score-b.score+forecast(cand[i],future,NULL);
+  if(v>top){best=i;top=v;}
+ }
+ return cand[best];
+}
+typedef struct {Board b; float y,alive;} Example;
+static Example buf[N];
+static Board live[Streams];
+static Pieces stream[Streams],shuffle;
+static Pieces donors;
+static int cursor,phase[Streams];
+static long long train_deaths,empty_visits;
+static int points,quads,heights;
+static void collect(void){
+ points=quads=heights=0;
+ int reward[N],death[N],first=cursor;
+ for(int i=0;i<N;i++){
+  int j=cursor;cursor=(cursor+1)%Streams;
+  Board b=live[j];b.horizon=phase[j];
+  empty_visits+=maxHeight(&b)==0;
+  phase[j]=b.horizon==1?CAP:b.horizon-1;
+  buf[i].b=b;
+  Board a=move(b,nextPiece(&stream[j]),(ROLL?CAP:b.horizon)-1);
+  reward[i]=a.score-b.score;death[i]=a.finished;
+  points+=reward[i];quads+=reward[i]==1200;heights+=maxHeight(&b);
+  if(a.finished){
+   int donor=(int)(uniform(&donors)*(Streams-1));
+   donor+=donor>=j;
+   assert(donor!=j && donor<Streams && !live[donor].finished);
+   a=live[donor];train_deaths++;
+  }
+  // History is irrelevant to the board evaluator and must not become reward.
+  a.score=a.linesCleared=a.tetrises=0;
+  live[j]=a;
+ }
+ for(int i=N-1;i>=0;i--){
+  int left=buf[i].b.horizon-1;
+  float y=reward[i]*.001f,p=!death[i];
+  if(!death[i]&&left){
+   int k=i+Streams;
+   Board next=k<N?buf[k].b:live[(first+i)%Streams];
+   float v=forecast(next,left,&p)*.001f;
+   if(k<N){
+    assert(next.horizon==left);
+    v=.125f*v+.875f*buf[k].y;
+    p=.125f*p+.875f*buf[k].alive;
+   }
+   y+=v;
+  }
+  buf[i].y=y;buf[i].alive=p;
+  assert(isfinite(y)&&p>=0&&p<=1);
+ }
+}
+static void train(void){
+ collect();
+ for(int epoch=0;epoch<3;epoch++){
+  for(int i=0;i<N;i++){
+    int k=i+(int)(uniform(&shuffle)*(N-i));Example tmp=buf[i];buf[i]=buf[k];buf[k]=tmp;
+  }
+  for(int i=0;i<N;i+=100){
+   Table dt={0};Net g={0};
+   for(int j=i;j<i+100;j++){
+    Example *e=buf+j;Cache c;float y=forward(&e->b,&s.net,&online,&c);
+    back(&c,y-e->y,e->alive,&g,&dt,&e->b);
+   }
+   kernelGradient(&g,&dt);update(&g);
+  }
+ }
+ ema();
+}
+static void init(unsigned seed){
+ initTables();initBasis();
+ donors.state=seed^0xa3cf7125u;
+ for(int i=0;i<Streams;i++)phase[i]=CAP-i*CAP/Streams;
+ Pieces gen={seed};shuffle.state=seed^0xd7b82ae1u;
+ for(int i=0;i<Streams;i++)stream[i].state=seed+11111111u*(i+1);
+ for(int j=0;j<H;j++){
+  for(int k=0;k<10;k++)s.net.kernel[k][j]=.7*(uniform(&gen)-.5);
+  for(int k=0;k<F;k++)s.net.dense[k][j]=.3*(uniform(&gen)-.5);
+  s.net.out[j]=.1*(uniform(&gen)-.5);
+ }
+ s.target=s.net;build(&s.net,&online);build(&s.target,&slow);
+}

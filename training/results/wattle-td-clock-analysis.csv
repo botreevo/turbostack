@@ -1,0 +1,13 @@
+arm,test_p,win_pct,approx_95_halfwidth_pp,mean_score
+p0-placement-s6,0,47.25,2.65,18510
+p50-placement-s6,0,30.05,2.48,16211
+p50-player-s5,0,34.75,2.63,17381
+p50-placement-s5,0,35.27,2.78,16580
+p0-player-s6,0,52.6,2.84,19962
+p50-player-s6,0,34.45,2.57,17245
+p0-placement-s6,0.50,47.2,2.5,18617
+p50-placement-s6,0.50,29.05,2.39,16046
+p50-player-s5,0.50,35.02,2.52,17394
+p50-placement-s5,0.50,34.88,2.59,16610
+p0-player-s6,0.50,53.52,2.62,20153
+p50-player-s6,0.50,35.33,2.48,17367

@@ -1,0 +1,37 @@
+CC = gcc
+ARCH ?= x86-64
+WIDTH ?= 32
+CAP ?= 100
+ROLL ?= 0
+SLIDING ?= 0
+BUILD ?= build
+FLAGS = -std=gnu11 -O3 -march=$(ARCH) -fopenmp-simd -Isrc -DWIDTH=$(WIDTH) -DCAP=$(CAP) -DROLL=$(ROLL) -DSLIDING=$(SLIDING) $(CFLAGS)
+.PHONY: all test clean FORCE
+all: $(BUILD)/train $(BUILD)/eval
+$(BUILD):
+	mkdir -p $@
+$(BUILD)/train: src/pool.c FORCE | $(BUILD)
+	$(CC) $(FLAGS) $< -lm -o $@
+$(BUILD)/eval: src/eval.c FORCE | $(BUILD)
+	$(CC) $(FLAGS) $< -lm -o $@
+test: all
+	$(CC) $(FLAGS) tests/reach.c -lm -o $(BUILD)/reach
+	$(BUILD)/reach
+	$(CC) $(FLAGS) tests/training.c -lm -o $(BUILD)/test-train
+	$(BUILD)/test-train
+	$(CC) $(FLAGS) -USLIDING -DSLIDING=1 tests/sliding.c -lm -o $(BUILD)/test-slide
+	$(BUILD)/test-slide
+	python3 tools/check_models.py
+clean:
+	rm -f $(BUILD)/bench $(BUILD)/mirror $(BUILD)/sweep $(BUILD)/train $(BUILD)/eval $(BUILD)/reach $(BUILD)/test-train $(BUILD)/test-slide
+
+probes: $(BUILD)/mirror $(BUILD)/sweep
+$(BUILD)/mirror: src/mirror.c FORCE | $(BUILD)
+	$(CC) $(FLAGS) $< -lm -o $@
+$(BUILD)/sweep: src/eval.c FORCE | $(BUILD)
+	$(CC) $(FLAGS) -DSWEEP=1 $< -lm -o $@
+
+.PHONY: probes bench
+bench: | $(BUILD)
+	$(CC) $(FLAGS) tests/bench.c -lm -o $(BUILD)/bench
+	$(BUILD)/bench

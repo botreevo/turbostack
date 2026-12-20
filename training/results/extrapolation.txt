@@ -1,0 +1,9 @@
+countdown 500 life 2198.32 ± 127.28 change 0.00 ± 0.00 surv 79.51 ± 0.91 points 6576.41 ± 19.02 topouts 2224
+countdown 700 life 2077.23 ± 98.50 change -121.09 ± 186.27 surv 79.02 ± 0.94 points 6571.99 ± 21.39 topouts 2238
+rolling 500 life 4012.16 ± 245.08 change 0.00 ± 0.00 surv 88.31 ± 0.28 points 6731.82 ± 21.45 topouts 1191
+rolling 525 life 3931.63 ± 264.99 change -80.53 ± 351.26 surv 88.04 ± 0.80 points 6703.90 ± 18.34 topouts 1246
+rolling 550 life 4021.12 ± 260.60 change 8.96 ± 397.51 surv 88.26 ± 0.62 points 6696.53 ± 25.49 topouts 1205
+rolling 600 life 3935.24 ± 355.27 change -76.92 ± 398.76 surv 87.94 ± 0.91 points 6642.92 ± 27.81 topouts 1236
+rolling 700 life 937.32 ± 48.17 change -3074.83 ± 245.50 surv 58.11 ± 1.06 points 2216.71 ± 6.04 topouts 5233
+rolling 800 life 1118.28 ± 72.67 change -2893.88 ± 269.31 surv 62.97 ± 2.05 points 1935.73 ± 6.00 topouts 4616
+rolling 1000 life 414.83 ± 15.96 change -3597.32 ± 242.80 surv 29.79 ± 1.26 points 1815.38 ± 4.29 topouts 11807

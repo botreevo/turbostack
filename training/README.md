@@ -1,0 +1,65 @@
+# TurboStack training
+
+Start with **Zen 2 countdown, width 32, horizon 100**. The trainer learns directly from the game rules. The frozen models and probe boards are for evaluation only. See [results and conclusions](RESULTS.md) for the experiments, limits and outstanding questions.
+
+## Build and run
+
+Use Linux x86-64, GCC, Make and Python 3. Run from this directory. The trainer uses C and explicit SIMD loops. The multi-worker launcher uses only the Python standard library. For plots and statistical analysis, install the packages in [tools/requirements.txt](tools/requirements.txt).
+
+```sh
+make test bench
+COMPUTE_OUTPUT=runs-smoke WORKERS=2 python3 tools/pool.py 2 120
+COMPUTE_OUTPUT=runs-base WORKERS=4 python3 tools/pool.py 16 17000
+python3 tools/curves.py runs-base --output baseline.png
+```
+
+The two arguments are independent networks and updates per network (positive multiple of four). Use an empty output directory. Each process starts with a fresh seed and 64 empty boards. No replay, pretrained parameters, imported boards or fitted statistics enter scratch training. A slot with 100 consecutive updates of only terminal moves is logged and retried with a fresh seed. Inspect retries before comparing cohorts. For a single deterministic run invoke the train binary with a nonzero uint32 seed and update count in a fresh directory. It writes directly into the working directory.
+
+Portable builds use the x86-64 baseline. For the host CPU use `make ARCH=native`. For the original local ensemble benchmark on an AVX-512 machine add `CFLAGS="-mprefer-vector-width=512 -ffp-contract=off"`. Native builds are CPU-specific. Floating-point reduction order can change close decisions. Do not disable assertions, which also perform checked reads and writes.
+
+```sh
+make BUILD=build-slide SLIDING=1 test
+COMPUTE_INPUT=build-slide COMPUTE_OUTPUT=runs-slide python3 tools/pool.py 4 17000
+python3 tools/curves.py runs-base runs-slide --updates --output sample-efficiency.png
+make BUILD=build-long ROLL=1 CAP=500 CFLAGS=-DPLAY_H=500 test
+```
+
+Use separate build and output directories per configuration. WIDTH controls both filter count and hidden width. CAP sets the horizon encoding. ROLL=1 keeps the playing horizon at CAP while the learning clock counts down. PLAY_H sets the evaluator horizon, normally 100. The input directory needs only the compiled train binary. Make sure to record build flags with each new experiment.
+
+## How Zen works
+
+- [Board and movement](src/board.h) use redundant row and column bitboards. For each orientation and horizontal origin, one integer represents legal vertical positions. Seed the unobstructed drops and propagate down, sideways and through both rotations to a fixed point. A resting piece can still move. Emit each reachable landing once, retaining the old drop-plus-one-action order and appending newly reachable tucks. This enumerates endpoints, not path histories. No upward motion, wall kicks or timing restrictions. Live boards have five clear spawn rows. Piece order is I O J L S Z T. A top-out is checked after line clears.
+- [Tests](tests/reach.c) cover a saved WAC ledge fixture including order, and an independent explicit search from one spawn over 7,000 board/piece pairs. The search checks that every generated pose is reachable and every reachable landing is returned. The fixture is a historical comparison, not a live cross-language test. The microbenchmark uses 2,000 held-out board/piece pairs and excludes afterstate materialisation and network evaluation.
+- [Network](src/net.h) caches the 512 possible binary 3×3 patches. It sums filter responses in four five-row bands or 16 overlapping bands at stride one. A shared hidden layer receives those features and 16 horizon features and predicts remaining points and survival probability. No forced mirror symmetry.
+- [Self-play](src/zen.c) picks the move with highest immediate score plus EMA value at one fewer remaining piece. There is no preview, search or survival bonus. The deadline ends the target and the countdown restarts on the same board. On death the player keeps immediate points and gets zero future credit. The slot copies another live board, retaining its own stream and schedule. Donor points never enter the reward. A negative live forecast can still make a zero-continuation terminal move attractive.
+- Every update collects 1,000 decisions. The backward TD trace mixes 7/8 of the next target with 1/8 of the forecast, bootstrapping at batch boundaries. Three shuffled passes of ten minibatches train the online network. The playing network moves 10% toward it after each update. See [driver](src/pool.c) and [launcher](tools/pool.py).
+
+Each training.csv.gz row gives update, elapsed seconds, points, top-outs, Tetrises, pre-move height sum and cumulative empty-board visits. Divide points by 10 for points per 100. No warm-up exclusion in training. The plot uses a trailing window of 100 updates and a common time or update grid. Metadata includes seed, checkpoint times, cumulative deaths, retries and final weight digest. State files are raw training snapshots, with no resume command here.
+
+## Frozen evaluation
+
+```sh
+make all probes
+build/eval 0 models/38.bin > single.csv
+build/eval 0 models/[0-9][0-9].bin > ensemble.csv
+build-slide/eval 0 models/slide-001.bin > sliding.csv
+(cd results && python3 ../tools/duel.py)
+```
+
+The first argument is an independent stream block. Each model votes with its raw predicted points. Average across models and add the immediate reward once. Each block measures eight continuous slots for 2,500 pieces each after discarding 1,000 per slot, then 256 empty-start countdown races. The output columns are mode, step or stream index, points, top-outs, Tetrises and height sum. Population rows each span 100 rounds. Use blocks 0–7 for the archived comparison.
+
+The model files are raw little-endian float32 EMA weights. Match architecture and CAP explicitly. A CAP mismatch cannot be detected by file size. Numbered files 00–63 are the 32,000-update baseline. The four slide files use SLIDING=1 and CAP=100. The four zen files are from the earlier one-seed-per-cell comparison, with policy and CAP in their names. The [legacy split-head player](legacy/split/README.md) uses its own incompatible format and 130-line rules.
+
+To reproduce symmetry probes and the nested sweep, run the following using default width, cap and pooling. The saved probe board binary consists of 2,000 native Board structs each followed by its piece ID. The mirror replay creates roughly 115 MB of temporary data. The sweep and duel are CPU-intensive. Existing reference data stays in results.
+
+```sh
+make all probes
+python3 tools/replay.py mirror
+(cd replay && OPENBLAS_NUM_THREADS=1 python3 ../tools/null.py)
+python3 tools/replay.py sweep
+(cd replay && python3 ../tools/analyse.py)
+python3 tools/replay.py duel
+(cd replay && python3 ../tools/duel.py)
+```
+
+The original symmetry run used portable flags. The gameplay sweep and duel used native AVX-512 flags. Rebuild between them for closest reproduction. Use identical streams only for evaluation. Never feed these probes back into a scratch run.
