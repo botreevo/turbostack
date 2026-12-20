@@ -3890,8 +3890,9 @@ export async i32 main(Page page) {
       redEndAsked = false;
     }
     if (dropAsked && (introOpen || helpOpen || aboutOpen || redAskOpen || paused || (aiLevel >= 0 && countdownMs > 0.0))) { dropAsked = false; }
-    // In a room a move is made only while the referee can hear it.
-    if (dropAsked && roomOn && (roomSock.len() == 0 || room.state != PLAYING || myPlace > 0)) { dropAsked = false; }
+    // In a room a move is made only while the referee can hear it, and knows whose it is: a socket just opened again
+    // has no seat until the referee answers its hello, and a move sent before that is refused.
+    if (dropAsked && roomOn && (roomSock.len() == 0 || !roomSeated || room.state != PLAYING || myPlace > 0)) { dropAsked = false; }
     if (dropAsked) {
       dropAsked = false;
       if (deleteArmed) {
