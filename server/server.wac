@@ -91,7 +91,10 @@ static i32 NICKNAME_BYTES = 64;
 /** The earliest game start taken, 2026-01-01, so a move cannot name a game from any time it likes. */
 static i64 EARLIEST_START = 1767225600000 as i64;
 
-/** Rooms: how many at once, the sockets open to them in all and to one, and how long one waits for a frame. */
+/**
+ * Rooms: how many at once, the sockets open to them in all and to one, and how long one may say nothing: after that
+ * long it is pinged, and after that long again with no answer it is closed.
+ */
 static i32 MAX_ROOMS = 200;
 static i32 MAX_SOCKETS = 192;
 static i32 ROOM_SOCKETS = 40;
@@ -121,6 +124,9 @@ struct Conn {
   /** What is waiting to be sent, in order, and whether something is sending it (`pump`). */
   Vec<u8[]> queue;
   bool pumping;
+  /** When a frame last came from it, and whether it has been asked since (a ping) if it is still there. */
+  i64 heard;
+  bool asked;
 }
 
 struct Room {
@@ -1374,23 +1380,21 @@ async void roomUpgrade(Sys sys, Config c, Request r, Socket sock) {
   string account = id.len() > 0 && !(await deleted(sys, c, id)) ? accountOf(c, hashed(id)) : "";
   if ((await sock.send(handshake(key))).isErr()) { return; }
   sys.stderr().write("101 GET /api/room (socket)\n".toBytes());
-  Conn me = Conn(sock, -1, true, account, false, r.address, Vec.create(), false);
+  Conn me = Conn(sock, -1, true, account, false, r.address, Vec.create(), false, now, false);
   room.conns.push(me);
   room.emptySince = 0 as i64;
   c.sockets[0] = c.sockets[0] + 1;
   tell(me, room.game.snapshot(now));
   Reader reader = Reader.create(1024);
-  i32 quiet = 0;
   bool going = true;
   while (going) {
-    auto got = await sys.clock().within(sock.recv(), SOCKET_IDLE_MS);
-    if (got.isErr()) {
-      // Nothing for a while: asked whether it is still there, once, and let go if that too goes unanswered.
-      if (!(got.err()! is TimedOut) || quiet >= 1) { break; }
-      quiet++;
-      sendTo(me, frame(OP_PING, u8[]()));
-      continue;
-    }
+    // **No deadline on this read.** A read that times out is given up on but not stopped: on the Deno host it stays
+    // pending and takes the socket's next bytes with it, to be thrown away. With a 30 second deadline here, anyone
+    // who said nothing for 30 seconds (waiting in the lobby, watching, thinking) had their answer to our ping
+    // swallowed and was closed 30 seconds later; or had their next move swallowed, and the one after it refused.
+    // The rooms' clock (`ticker`) watches for silence instead and closes the socket, which ends this read.
+    auto got = await sock.recv();
+    if (got.isErr()) { break; }
     match (got.ok()!) {
       Data(bytes): { reader.push(bytes); }
       default: { going = false; }
@@ -1403,7 +1407,8 @@ async void roomUpgrade(Sys sys, Config c, Request r, Socket sock) {
         going = false;
         break;
       }
-      quiet = 0;
+      me.heard = (await sys.clock().nowMillis()).unwrap();
+      me.asked = false;
       if (p.frame.opcode == OP_PING) { sendTo(me, frame(OP_PONG, p.frame.payload)); }
       else if (p.frame.opcode == OP_CLOSE) {
         sendTo(me, closeFrame(1000));
@@ -1444,6 +1449,20 @@ async void ticker(Sys sys, Config c) {
         m.tick(now);
         if (was == COUNTING && m.state == PLAYING) { dealAll(room); }
         flush(sys, c, room);
+      }
+      // A socket that has said nothing for a while is asked whether it is still there, once, and closed if that too
+      // goes unanswered: closing it ends its read (`roomUpgrade`), which tidies up after it.
+      for (i32 i = 0; i < room.conns.len(); i++) {
+        Conn conn = room.conns.get(i);
+        if (!conn.open) { continue; }
+        i64 quiet = now - conn.heard;
+        if (quiet > 2 as i64 * SOCKET_IDLE_MS as i64) {
+          conn.open = false;
+          conn.sock.close();
+        } else if (quiet > SOCKET_IDLE_MS as i64 && !conn.asked) {
+          conn.asked = true;
+          sendTo(conn, frame(OP_PING, u8[]()));
+        }
       }
       if (room.conns.len() > 0 || room.emptySince == 0 as i64) { continue; }
       i64 left = now - room.emptySince;
