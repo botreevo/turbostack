@@ -9,7 +9,7 @@
 
 import { Page, Element, ElementEvent, Listen, Message, Origin, OriginSocket, Site } from "web";
 import { Result, Ticket, Vec } from "core";
-import { COLOURS, RACE_COLOURS, ROWS, drawRace, ordinal, render, thousands } from "./draw.wac";
+import { COLOURS, RACE_COLOURS, ROWS, drawRace, ordinal, renderPreview, thousands } from "./draw.wac";
 import { COUNTING, DONE, HOLD_MS, LEAD_MS, LOBBY, PLAYING, Rival, RoomView, UNHEARD, nameOf } from "./room.wac";
 
 static i32 CELL = 20;
@@ -290,7 +290,7 @@ export async i32 main(Page page) {
       Rival r = room.seats.get(i);
       if (r.stale) {
         r.stale = false;
-        canvases[i].pixels(10 * CELL, ROWS * CELL, render(r.colours, CELL, 0, i32[](), i32[](), i32[](), r.place == 0 && r.over, false));
+        canvases[i].pixels(10 * CELL, ROWS * CELL, renderPreview(r.colours, CELL, r.aimPiece, i32[](), r.aiming(), i32[](), r.place == 0 && r.over, false, COLOURS[r.aimPiece]));
         scores[i].text(thousands(r.shown()));
         room.changed = true;
       }

@@ -358,6 +358,19 @@ export struct Match {
     return "";
   }
 
+  /**
+   * Where `seat` is aiming its move `n`: placement `choice` of its piece, in the board's own order, or -1 for
+   * nowhere. The line that tells the others, or "" for an aim that is out of turn or behind the game. Nothing is
+   * kept or checked beyond that: an aim is only passed on, and a page works out the cells from its own copy of the
+   * board.
+   */
+  string aim(this, i32 seat, i32 n, i32 choice, i64 now) {
+    if (seat < 0 || seat >= this.seats.len() || this.state != PLAYING || now < this.startAt) { return ""; }
+    Seat s = this.seats.get(seat);
+    if (s.place > 0 || s.over || n != s.count() + 1) { return ""; }
+    return "{\"t\":\"aim\",\"seat\":\{seat},\"n\":\{n},\"piece\":\{this.pieceAt(n - 1)},\"choice\":\{choice}}";
+  }
+
   /** Time passing: the count in ending, and a lead held long enough. */
   void tick(this, i64 now) {
     if (this.state == COUNTING && now >= this.startAt) {
