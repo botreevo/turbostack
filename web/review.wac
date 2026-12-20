@@ -144,10 +144,9 @@ string listIn(string line, string key, string end) {
 f32 valueOf(Step s, i32 k) { return s.la[k] > NONE ? s.la[k] : s.q[k]; }
 
 /** A move on `b`, not yet valued. */
-Step stepOn(Board b, u8[] colours, i32 number, i32 piece, i32 choice, f64 ms, f64 at) {
-  Placement[] ps = b.placements(piece);
-  Board[] cs = Board[].filled(ps.len(), b);
-  for (i32 k = 0; k < ps.len(); k++) { cs[k] = b.after(ps[k]); }
+Step stepOn(Board b, u8[] colours, i32 number, i32 piece, i32 choice, f64 ms, f64 at, i32 recorded) {
+  Placement[] ps = b.recordedPlacements(piece, recorded);
+  Board[] cs = b.successors(ps);
   return Step(number, b, colours, piece, ps, cs, f32[](), f32[].filled(ps.len(), NONE), choice, ms, at, false, 0, 0.0, 0);
 }
 
@@ -218,9 +217,9 @@ Side sideOfLines(Vec<string> rows, string name) {
     f64 t = numberIn(row, "t");
     clock = t >= 0.0 ? t : clock + (ms > 0.0 ? ms : 0.0) + 400.0;
     if (piece < 0 || piece > 6) { continue; }
-    Step s = stepOn(b, colours, number, piece, choice, ms, clock);
-    if (choice < 0 || choice >= s.ps.len()) { continue; }
     f64[] q = numbersOf(listIn(row, "q", "]"));
+    Step s = stepOn(b, colours, number, piece, choice, ms, clock, q.len());
+    if (choice < 0 || choice >= s.ps.len()) { continue; }
     if (q.len() == s.ps.len()) {
       s.q = f32[].filled(q.len(), 0.0 as~ f32);
       for (i32 k = 0; k < q.len(); k++) { s.q[k] = q[k] as~ f32; }
@@ -257,7 +256,7 @@ Side sideOfLog(string name, f64[] log, Pieces? pieces) {
     i32 choice = whole(log[i + width - 2]);
     if (piece < 0 || piece > 6) { break; }
     b.linesMax = b.linesCleared + 130;
-    Step s = stepOn(b, colours, i / width + 1, piece, choice, 0.0 - 1.0, log[i + width - 1]);
+    Step s = stepOn(b, colours, i / width + 1, piece, choice, 0.0 - 1.0, log[i + width - 1], 0);
     if (choice < 0 || choice >= s.ps.len()) { break; }
     side.steps.push(s);
     colours = coloured(colours, s.ps[choice], piece);

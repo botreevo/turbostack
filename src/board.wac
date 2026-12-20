@@ -1,12 +1,9 @@
 // The game: a 20×10 board, the seven pieces, where each can be put, and what that scores.
 //
-// **These are turbostack's rules, exactly**, because the number to beat was measured under them and a different
-// game would make the comparison meaningless. `turbostack-compare` checks it: for thousands of positions and every
-// piece, the placements found here are the original's, in the original's order — which matters, since the first of
-// equally valued placements is the one a greedy player takes.
+// Play, training and evaluation share the same move generator. It emits the original
+// moves first in their original order so archived numeric choices still replay.
+// Additional landings reached by slides, turns and descents follow that prefix.
 //
-// - A piece may go wherever it can be dropped straight down to rest, or where one rotation either way, or one column's
-//   shift, from its resting place can be (`canFit`): a simple model of a tuck or a spin, not NES Tetris's movement.
 // - Clearing 1, 2, 3 or 4 lines scores 40, 100, 300 or 1200 — level 0's scoring, at every level.
 // - The game ends when `linesMax` lines have been cleared, when a placement leaves any column's top in the five rows
 //   nobody may build into (rows 0 to 4, so the stack may be 15 high), or when a piece has nowhere to go.
@@ -138,31 +135,6 @@ export struct Board {
     return false;
   }
 
-  /** Whether every cell of the piece is above its column's stack, given the columns' `heights`. */
-  bool clearAboveAt(this, i32 slot, i32 row, i32 col, i32[] heights) {
-    for (i32 c = 0; c < 4; c++) {
-      i32 i = row + CELLS[slot * 8 + 2 * c];
-      if (i < 0) { continue; }
-      if (i > 20) { return false; }
-      if (20 - i <= heights[col + CELLS[slot * 8 + 2 * c + 1]]) { return false; }
-    }
-    return true;
-  }
-
-  /** The original's `canFitPiece`: free here, and reachable straight down, or after one rotation or one shift. */
-  bool canFitAt(this, i32 piece, i32 slot, i32 row, i32 col, i32[] heights) {
-    if (this.overlapsAt(slot, row, col)) { return false; }
-    if (this.clearAboveAt(slot, row, col, heights)) { return true; }
-    i32 idx = FIRST[slot];
-    i32 cw = piece * 4 + (idx + 1) % 4;
-    i32 ccw = piece * 4 + (idx + 3) % 4;
-    if (!this.overlapsAt(cw, row, col) && this.clearAboveAt(cw, row, col, heights)) { return true; }
-    if (!this.overlapsAt(ccw, row, col) && this.clearAboveAt(ccw, row, col, heights)) { return true; }
-    if (!this.overlapsAt(slot, row, col - 1) && this.clearAboveAt(slot, row, col - 1, heights)) { return true; }
-    if (!this.overlapsAt(slot, row, col + 1) && this.clearAboveAt(slot, row, col + 1, heights)) { return true; }
-    return false;
-  }
-
   /** Every empty cell a piece could rest on, column by column: the one above the stack, then those under overhangs. */
   i32[] restPositions(this) {
     Vec<i32> out = Vec.create();
@@ -187,40 +159,87 @@ export struct Board {
     return out.toArray();
   }
 
-  /**
-   * The placements of `piece`, in the original's order: rotation by rotation, each of the piece's cells put on each
-   * rest position in turn, the first time a placement is found deciding where it comes. Duplicates are found by the
-   * original's key — `(piece · 2^16 + grid) · 200 + 10 · row + col` — and a later one with the same key replaces the
-   * earlier in its place, as setting a JavaScript `Map` entry does.
-   */
+  /** All reachable landings, shared by play, training, search and evaluation. */
   Placement[] placements(this, i32 piece) {
+    return this.recordedPlacements(piece, -1);
+  }
+
+  /**
+   * An archived value vector may describe exactly the original prefix. In
+   * that case return just those placements after computing the full set.
+   * A move can descend, slide one column or turn in place, even on a ledge.
+   */
+  Placement[] recordedPlacements(this, i32 piece, i32 recorded) {
+    // One mask per (rotation, grid column), bit 19-row. Include the space
+    // above the board and an empty sentinel at either end of each rotation.
+    i32 turns = FIRST[piece * 4 + 3] + 1;
+    i32 stride = 14;
+    i32 size = turns * stride;
+    i32[] free = i32[].filled(size, 0);
+    i32[] drop = i32[].filled(size, 0);
+    i32[] legacy = i32[].filled(size, 0);
+    i32[] reach = i32[].filled(size, 0);
+    for (i32 r = 0; r < turns; r++) {
+      i32 base = (piece * 4 + r) * 8;
+      for (i32 col = -2; col <= 9; col++) {
+        i32 blocked = 0;
+        for (i32 c = base; c < base + 8; c += 2) {
+          i32 j = col + CELLS[c + 1];
+          if (j < 0 || j >= 10) { blocked = 0xffffff; break; }
+          i32 dy = CELLS[c];
+          blocked = blocked | (this.cols[j] << dy) | ((1 << dy) - 1);
+        }
+        i32 k = r * stride + col + 3;
+        free[k] = 0xffffff ^ blocked;
+        drop[k] = (0xffffff << bitLength(blocked)) & 0xffffff;
+      }
+    }
+
+    // The first pass reproduces the original rule: straight down plus at most one
+    // sideways move or turn. Then propagate all paths until none can grow.
+    bool first = true;
+    bool changed = true;
+    while (changed) {
+      changed = false;
+      i32[] from = first ? drop : reach;
+      for (i32 r = 0; r < turns; r++) {
+        i32 cw = ((r + 1) % turns - r) * stride;
+        i32 ccw = ((r + turns - 1) % turns - r) * stride;
+        for (i32 k = r * stride + 1; k < (r + 1) * stride - 1; k++) {
+          if (free[k] == 0) { continue; }
+          i32 here = from[k];
+          i32 next = here | (free[k] & ((here >>> 1) | from[k - 1] | from[k + 1] | from[k + cw] | from[k + ccw]));
+          if (first) { legacy[k] = next; }
+          if (next != here) { changed = true; }
+          reach[k] = next;
+        }
+      }
+      first = false;
+    }
+
+    // The same supporting cells, in the same order, as the original game. Clear
+    // each emitted bit so pieces with multiple supports only appear once.
     i32[] rest = this.restPositions();
-    i32[] heights = i32[].filled(10, 0);
-    for (i32 j = 0; j < 10; j++) { heights[j] = bitLength(this.cols[j]); }
-    Vec<i64> keys = Vec.create();
     Vec<Placement> found = Vec.create();
-    for (i32 r = 0; r < 4; r++) {
+    Vec<Placement> extra = Vec.create();
+    for (i32 r = 0; r < turns; r++) {
       i32 slot = piece * 4 + r;
-      i32 grid = GRIDS[slot];
-      for (i32 c = 0; c < 4; c++) {
-        i32 ci = CELLS[slot * 8 + 2 * c];
-        i32 cj = CELLS[slot * 8 + 2 * c + 1];
+      for (i32 c = slot * 8; c < slot * 8 + 8; c += 2) {
         for (i32 p = 0; p < rest.len(); p += 2) {
-          i32 row = rest[p] - ci;
-          i32 col = rest[p + 1] - cj;
-          if (!this.canFitAt(piece, slot, row, col, heights)) { continue; }
-          i64 key = (((piece as i64) * (65536 as i64) + (grid as i64)) * (200 as i64)) + ((10 * row + col) as i64);
-          i32 at = -1;
-          for (i32 q = 0; q < keys.len(); q++) { if (keys.get(q) == key) { at = q; } }
-          if (at >= 0) {
-            found.set(at, Placement(grid, row, col));
-          } else {
-            keys.push(key);
-            found.push(Placement(grid, row, col));
-          }
+          i32 row = rest[p] - CELLS[c];
+          i32 col = rest[p + 1] - CELLS[c + 1];
+          i32 k = r * stride + col + 3;
+          i32 bit = 1 << (19 - row);
+          if ((reach[k] & bit) == 0) { continue; }
+          reach[k] = reach[k] ^ bit;
+          Placement landing = Placement(GRIDS[slot], row, col);
+          if ((legacy[k] & bit) != 0) { found.push(landing); }
+          else { extra.push(landing); }
         }
       }
     }
+    if (recorded == found.len()) { return found.toArray(); }
+    for (i32 i = 0; i < extra.len(); i++) { found.push(extra.get(i)); }
     return found.toArray();
   }
 
@@ -240,10 +259,13 @@ export struct Board {
     return b;
   }
 
-  /** Every board `piece` can make from this one, in the original's order. */
+  /** The successors of every reachable landing in placement order. */
   Board[] choices(this, i32 piece) {
-    Placement[] ps = this.placements(piece);
-    Board[] out = Board[].filled(ps.len(), this.clone());
+    return this.successors(this.placements(piece));
+  }
+
+  Board[] successors(this, Placement[] ps) {
+    Board[] out = Board[].filled(ps.len(), this);
     for (i32 k = 0; k < ps.len(); k++) { out[k] = this.after(ps[k]); }
     return out;
   }
