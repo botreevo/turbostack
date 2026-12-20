@@ -22,11 +22,18 @@ export string test_slide_off_a_ledge_then_drop_in_a_room() {
     }
   }
   // The I rests in column 3 at row 11, slides left, then falls three more rows.
-  Placement[] old = b.placements(PIECE_I);
-  Placement[] ps = b.reachablePlacements(PIECE_I);
+  Placement[] old = b.recordedPlacements(PIECE_I, 17);
+  // Frozen choice indices from the original game, encoded as row * 10 + col.
+  i32[] original = [50,61,62,65,66,64,63,38,49,50,111,72,53,54,65,76,167];
+  t.ok(old.len() == original.len(), "original choice count");
+  for (i32 x = 0; x < original.len(); x++) {
+    t.ok(old[x].grid == (x < 7 ? 0x00f0 : 0x2222) && old[x].row * 10 + old[x].col == original[x], "saved choice");
+  }
+  Placement[] ps = b.placements(PIECE_I);
   i32 k = well(ps);
   t.ok(well(old) == -1 && k >= old.len(), "landing underneath the overhang");
   if (k >= 0) {
+    t.ok(b.choices(PIECE_I)[k].compact() == b.after(ps[k]).compact(), "training sees the same tuck");
     Match m = Match.create(7);
     m.join("a", "", "a");
     m.join("b", "", "b");
@@ -40,19 +47,14 @@ export string test_slide_off_a_ledge_then_drop_in_a_room() {
     t.ok(m.seats.get(0).board.compact() == b.after(ps[k]).compact(), "same result in the room");
   }
   b.flip(11, 2);
-  t.ok(well(b.reachablePlacements(PIECE_I)) == -1, "no teleport into the sealed well");
+  t.ok(well(b.placements(PIECE_I)) == -1, "no teleport into the sealed well");
   return t.report();
 }
 
 // Independent search one cell at a time. Each state is (row, rotation, col)
 // packed as a queue index. No column masks or rest-position logic.
 bool verify(Board b, i32 piece) {
-  Placement[] old = b.placements(piece);
-  Placement[] ps = b.reachablePlacements(piece);
-  if (ps.len() < old.len()) { return false; }
-  for (i32 k = 0; k < old.len(); k++) {
-    if (ps[k].grid != old[k].grid || ps[k].row != old[k].row || ps[k].col != old[k].col) { return false; }
-  }
+  Placement[] ps = b.placements(piece);
   i32[] grids = i32[].filled(4, 0);
   i32 turns = 0;
   for (Placement p in Board.empty(130).placements(piece)) {
@@ -93,14 +95,14 @@ bool verify(Board b, i32 piece) {
   return count == ps.len();
 }
 
-export string test_all_landings_match_single_step_search_and_preserve_choice_numbers() {
+export string test_all_landings_match_single_step_search() {
   Pieces rng = Pieces.seeded(19);
   Board b = Board.empty(130);
   for (i32 i = 0; i < 128; i++) {
     for (i32 piece = 0; piece < 7; piece++) {
       if (!verify(b, piece)) { return "board \{i}, piece \{piece}"; }
     }
-    Placement[] ps = b.reachablePlacements(rng.next());
+    Placement[] ps = b.placements(rng.next());
     b = b.after(ps[(rng.uniform() * (ps.len() as f64)).floor() as~ i32]);
     if (b.finished) { b = Board.empty(130); }
   }

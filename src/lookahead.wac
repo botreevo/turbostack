@@ -11,10 +11,6 @@ import { Board, PIECE_COUNT } from "./board.wac";
  * piece with nowhere to go. The rest are put below them. Every board a piece deeper is valued in one batch.
  */
 export f32[] lookahead(Board[] choices, f32[] v, i32 look, fn<f32[](Board[])> finalScore) {
-  return lookaheadWithRules(choices, v, look, finalScore, false);
-}
-
-export f32[] lookaheadWithRules(Board[] choices, f32[] v, i32 look, fn<f32[](Board[])> finalScore, bool live) {
   i32 k = look < choices.len() ? look : choices.len();
   i32[] top = i32[].filled(k, 0);
   bool[] taken = bool[].filled(choices.len(), false);
@@ -30,7 +26,7 @@ export f32[] lookaheadWithRules(Board[] choices, f32[] v, i32 look, fn<f32[](Boa
     Board c = choices[top[t]];
     if (c.finished) { continue; }
     for (i32 p = 0; p < PIECE_COUNT; p++) {
-      Board[] cs = live ? c.successors(c.reachablePlacements(p)) : c.choices(p);
+      Board[] cs = c.choices(p);
       counts[t * PIECE_COUNT + p] = cs.len();
       for (Board x in cs) { deeper.push(x); }
     }

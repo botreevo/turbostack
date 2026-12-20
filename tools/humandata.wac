@@ -133,7 +133,7 @@ export async i32 main(Sys sys) {
         from.score = mv.member("score")!.number()! as~ i32;
         i32 piece = mv.member("piece")!.number()! as~ i32;
         i32 choice = mv.member("choice")!.number()! as~ i32;
-        i32 places = from.placements(piece).len();
+        i32 places = from.recordedPlacements(piece, mv.member("q")!.array()!.len()).len();
         // The page's values are one a placement, so their count says the page and these rules agree.
         if (choice < 0 || choice >= places || mv.member("q")!.array()!.len() != places) {
           none++;

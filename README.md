@@ -17,14 +17,14 @@ television (`web/watch.wac`). Off by default, and they can download or delete it
 
 ## The game
 
-Training and score comparisons use the original rules in `src/board.wac`: a 20×10 board, the seven pieces, placements by drop, one rotation or one
-shift, 40/100/300/1,200 for one to four lines, 130 lines a game, and a stack above 15 rows ending it. turbostack-compare
-checks it against the original: 495,466 choices from 3,000 positions, all identical and in the same order.
+Play, training and evaluation use the same 20×10 board and seven pieces. From above the stack, pieces can
+descend one row, slide one column or turn a quarter turn in place, including while supported. Only resting
+positions are offered. Clearing one to four lines scores 40/100/300/1,200. A standard game ends at 130 lines
+or when the stack exceeds 15 rows.
 
-Live games use `Board.reachablePlacements`. From above the stack, pieces can move down one row, slide one column
-or rotate a quarter turn in place, including while supported. Only resting positions are offered. Room messages and
-replays use choice numbers, so the original choices come first in their original order. Run `wac run tools/reachspeed.wac`
-to compare enumeration, building the resulting boards and CPU evaluation with a fresh dual network.
+Room messages and replays use choice numbers. The original drops and single-step tucks come first in the
+original order, followed by additional reachable placements. `tools/checkchoices.wac` verifies this prefix.
+Published scores below predate the expanded move set. Rerun baselines under the same rules for comparisons.
 
 ## The number to beat
 

@@ -29,9 +29,6 @@ import { splitOn } from "../src/text.wac";
 import { ValueConfig, ValueNet } from "../src/value.wac";
 
 static i32 TEST_GAMES = 8;
-/** Placements a position can have at most, which every position is padded to. */
-static i32 K = 48;
-
 struct Example {
   i32 game;
   Board from;
@@ -42,6 +39,7 @@ struct Example {
 
 /** A batch's boards, padded, and the tensors that go with them: points/100, live, mask, the choice. */
 struct Batch {
+  i32 width;
   Board[] boards;
   f32[] points;
   f32[] live;
@@ -51,42 +49,44 @@ struct Batch {
 
 Batch batchOf(Example[] ex, i32[] which) {
   i32 b = which.len();
-  Board[] boards = Board[].filled(b * K, ex[which[0]].from);
-  f32[] points = f32[].filled(b * K, 0.0);
-  f32[] live = f32[].filled(b * K, 0.0);
-  f32[] mask = f32[].filled(b * K, -10000.0);
-  f32[] choice = f32[].filled(b * K, 0.0);
+  i32 width = 1;
+  for (i32 i in which) { if (ex[i].after.len() > width) { width = ex[i].after.len(); } }
+  Board[] boards = Board[].filled(b * width, ex[which[0]].from);
+  f32[] points = f32[].filled(b * width, 0.0);
+  f32[] live = f32[].filled(b * width, 0.0);
+  f32[] mask = f32[].filled(b * width, -10000.0);
+  f32[] choice = f32[].filled(b * width, 0.0);
   for (i32 i = 0; i < b; i++) {
     Example e = ex[which[i]];
     for (i32 k = 0; k < e.after.len(); k++) {
       Board a = e.after[k];
-      boards[i * K + k] = a;
-      points[i * K + k] = (((a.score - e.from.score) as f64) / 100.0) as~ f32;
-      live[i * K + k] = a.finished ? 0.0 : 1.0;
-      if (e.reachable[k]) { mask[i * K + k] = 0.0; }
+      boards[i * width + k] = a;
+      points[i * width + k] = (((a.score - e.from.score) as f64) / 100.0) as~ f32;
+      live[i * width + k] = a.finished ? 0.0 : 1.0;
+      if (e.reachable[k]) { mask[i * width + k] = 0.0; }
     }
-    choice[i * K + e.chosen] = 1.0;
+    choice[i * width + e.chosen] = 1.0;
   }
-  return Batch(boards, points, live, mask, choice);
+  return Batch(width, boards, points, live, mask, choice);
 }
 
-/** The logits of a batch, `[b, K]`: s·(points + 10·V·live) + mask, V in thousands of points. */
+/** The logits of a batch, `[b, bt.width]`: s·(points + 10·V·live) + mask, V in thousands of points. */
 Tensor logits(Device d, ValueNet net, Variable scale, Batch bt) {
-  i32 b = bt.boards.len() / K;
-  Tensor v = net.forward(d, bt.boards).reshape([b, K]);
-  Tensor q = d.tensor(bt.points, [b, K]).add(v.mul(10.0).mul(d.tensor(bt.live, [b, K])));
-  return q.mul(scale).add(d.tensor(bt.mask, [b, K]));
+  i32 b = bt.boards.len() / bt.width;
+  Tensor v = net.forward(d, bt.boards).reshape([b, bt.width]);
+  Tensor q = d.tensor(bt.points, [b, bt.width]).add(v.mul(10.0).mul(d.tensor(bt.live, [b, bt.width])));
+  return q.mul(scale).add(d.tensor(bt.mask, [b, bt.width]));
 }
 
 /** One training step on a batch of `size` positions: the mean cross-entropy of the choices. */
 void step(Device d, ValueNet net, Variable scale, Adam opt, Variable[] params, Batch bt, i32 size) {
-  Tensor choice = d.tensor(bt.choice, [size, K]);
+  Tensor choice = d.tensor(bt.choice, [size, bt.width]);
   Tensor loss = opt.minimize(() => logits(d, net, scale, bt).logSoftmax(1).mul(choice).sum([], false).div(-(size as f64)), params);
   loss.dispose();
   choice.dispose();
 }
 
-/** Each position's placement probabilities, `[b × K]`. */
+/** Each position's placement probabilities, `[b × bt.width]`. */
 f32[] probabilities(Device d, ValueNet net, Variable scale, Batch bt) {
   Tensor p = d.tidy(() => logits(d, net, scale, bt).softmax(1));
   f32[] pv = p.valuesNow();
@@ -113,7 +113,6 @@ export async i32 main(Sys sys) {
     Placement[] places = b.placements(parseInt(f[3]));
     Board[] after = Board[].filled(places.len(), b);
     for (i32 k = 0; k < places.len(); k++) { after[k] = b.after(places[k]); }
-    if (places.len() > K) { trap; }
     exs.push(Example(parseInt(f[0]), b, after, mouseReachable(places), parseInt(f[4])));
   }
   Example[] ex = exs.toArray();
@@ -185,7 +184,7 @@ export async i32 main(Sys sys) {
       for (i32 i = at; i < to; i++) {
         i32 c = ex[i].after.len();
         f32[] pr = f32[].filled(c, 0.0);
-        for (i32 k = 0; k < c; k++) { pr[k] = pv[(i - at) * K + k]; }
+        for (i32 k = 0; k < c; k++) { pr[k] = pv[(i - at) * bt.width + k]; }
         probs[i - testFrom] = pr;
         f64 pc = pr[ex[i].chosen] as f64;
         ll += math.log(pc > 1.0e-30 ? pc : 1.0e-30);

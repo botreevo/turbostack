@@ -145,9 +145,7 @@ f32 valueOf(Step s, i32 k) { return s.la[k] > NONE ? s.la[k] : s.q[k]; }
 
 /** A move on `b`, not yet valued. */
 Step stepOn(Board b, u8[] colours, i32 number, i32 piece, i32 choice, f64 ms, f64 at, i32 recorded) {
-  Placement[] ps = b.reachablePlacements(piece);
-  // Older solo games recorded values only for the original choice list.
-  if (recorded > 0 && recorded < ps.len()) { ps = b.placements(piece); }
+  Placement[] ps = b.recordedPlacements(piece, recorded);
   Board[] cs = b.successors(ps);
   return Step(number, b, colours, piece, ps, cs, f32[](), f32[].filled(ps.len(), NONE), choice, ms, at, false, 0, 0.0, 0);
 }

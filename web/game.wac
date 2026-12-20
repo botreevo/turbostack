@@ -90,8 +90,8 @@ import { Authority, HostFault, Input, Launch, Output, Sys } from "std";
 import { Device, loadWeights } from "tensor";
 import { Board, Placement, pieceName, MIN_TOP } from "../src/board.wac";
 import { Pieces } from "../src/game.wac";
-import { lookaheadWithRules } from "../src/lookahead.wac";
-import { finalScoresOf } from "../src/selfplay.wac";
+import { lookahead } from "../src/lookahead.wac";
+import { dualLook, finalScoresOf } from "../src/selfplay.wac";
 import { ValueConfig, ValueNet } from "../src/value.wac";
 import { parseInt, parseNumber, splitOn } from "../src/text.wac";
 import { closest, nextGrid } from "./aim.wac";
@@ -988,15 +988,16 @@ static string STYLE = """
 
 /**
  * The match AI's move: of `piece`'s placements on `b`, the one the judge would choose — ranked by head 0, the three
- * best looked at a piece deeper by head 1 with all reachable replies. The board is told 130
+ * best looked at a piece deeper by head 1 (`dualLook`), as the judge and `tools/cycle.wac` play. The board is told 130
  * lines remain, whatever it has cleared: the model plays differently near the end of its 130-line game, and a match
  * has no end in lines.
  */
 i32 aiChoice(Device d, ValueNet net, Board b, i32 piece) {
   b.linesMax = b.linesCleared + 130;
-  Placement[] aps = b.reachablePlacements(piece);
-  Board[] cs = b.successors(aps);
-  f32[] v = lookaheadWithRules(cs, finalScoresOf(d, net, cs, 0), 3, (Board[] bs) => finalScoresOf(d, net, bs, 1), true);
+  Placement[] aps = b.placements(piece);
+  Board[] cs = Board[].filled(aps.len(), b);
+  for (i32 k = 0; k < aps.len(); k++) { cs[k] = b.after(aps[k]); }
+  f32[] v = dualLook(d, net, cs, 3);
   i32 best = 0;
   for (i32 k = 1; k < v.len(); k++) { if (v[k] > v[best]) { best = k; } }
   return best;
@@ -2775,11 +2776,12 @@ export async i32 main(Page page) {
             pc = numberIn(savedRow, "piece") as~ i32;
             if (pc < 0 || pc > 6) { break; }
           }
-          Placement[] rps = board.reachablePlacements(pc);
+          Placement[] rps = board.placements(pc);
           i32 savedChoice = numberIn(savedRow, "choice") as~ i32;
           i32 bestK = numberIn(savedRow, "best") as~ i32;
           if (savedChoice < 0 || savedChoice >= rps.len() || bestK < 0 || bestK >= rps.len()) { break; }
-          Board[] rcs = board.successors(rps);
+          Board[] rcs = Board[].filled(rps.len(), board);
+          for (i32 rk = 0; rk < rps.len(); rk++) { rcs[rk] = board.after(rps[rk]); }
           f32[] rq = f32[].filled(rps.len(), 0.0 as~ f32);
           f32[] rla = f32[].filled(rps.len(), NONE);
           rla[bestK] = numberIn(savedRow, "top") as~ f32;
@@ -2841,12 +2843,13 @@ export async i32 main(Page page) {
       warnedK = -1;
       // A match has no end in lines, and the judge, like the AI, is told 130 remain.
       if (aiLevel >= 0 || roomOn) { board.linesMax = board.linesCleared + 130; }
-      ps = board.reachablePlacements(piece);
+      ps = board.placements(piece);
       if (ps.len() == 0 || board.finished || board.maxHeight() > 15) {
         over = true;
         ps = Placement[]();
       } else {
-        cs = board.successors(ps);
+        cs = Board[].filled(ps.len(), board);
+        for (i32 k = 0; k < ps.len(); k++) { cs[k] = board.after(ps[k]); }
         q = finalScoresOf(d, net, cs, 0);
         la = f32[].filled(ps.len(), NONE);
         previewValues = f32[].filled(ps.len(), NONE);
@@ -2999,7 +3002,7 @@ export async i32 main(Page page) {
       if (!aiOver && !aiWaiting) {
         aiPiece = aiPieces.next();
         aiBoard.linesMax = aiBoard.linesCleared + 130;
-        aiAps = aiBoard.reachablePlacements(aiPiece);
+        aiAps = aiBoard.placements(aiPiece);
         if (aiAps.len() == 0 || aiBoard.finished || aiBoard.maxHeight() > 15) {
           aiOver = true;
           aiDrawn = false;

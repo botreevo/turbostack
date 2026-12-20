@@ -318,7 +318,7 @@ export struct Match {
   /** Whether a seat's game is over before its next piece: nowhere to put it, or its stack too high. */
   bool stuck(this, Seat s) {
     if (s.board.finished || s.board.maxHeight() > 15) { return true; }
-    return s.board.reachablePlacements(this.pieceAt(s.count())).len() == 0;
+    return s.board.placements(this.pieceAt(s.count())).len() == 0;
   }
 
   /**
@@ -336,7 +336,7 @@ export struct Match {
     if (s.over) { return "Your game is over."; }
     if (n != s.count() + 1) { return "A move before this one is missing."; }
     i32 piece = this.pieceAt(n - 1);
-    Placement[] ps = s.board.reachablePlacements(piece);
+    Placement[] ps = s.board.placements(piece);
     if (choice < 0 || choice >= ps.len()) { return "That is not one of the piece's placements."; }
     Placement p = ps[choice];
     i64 at = this.ms(now);
