@@ -72,7 +72,11 @@ export string test_moves_are_played_by_the_rules_on_the_seeds_pieces() {
   Placement[] ps = Board.empty(130).placements(first);
   t.ok(m.move(0, 1, ps.len(), COUNT_MS) != "", "a choice past the last");
   t.ok(m.move(0, 2, 0, COUNT_MS) != "", "a move out of turn");
+  t.ok(m.aim(0, 1, 3, COUNT_MS + 400 as i64) == "{\"t\":\"aim\",\"seat\":0,\"n\":1,\"piece\":\{first},\"choice\":3}", "an aim is passed on");
+  t.ok(m.aim(0, 2, 0, COUNT_MS + 400 as i64) == "" && m.aim(5, 1, 0, COUNT_MS + 400 as i64) == "", "but not one out of turn, or from no seat");
+  t.ok(m.out.len() == 0 && m.seats.get(0).count() == 0, "and it changes nothing");
   t.ok(m.move(0, 1, 3, COUNT_MS + 500 as i64) == "", "a move");
+  t.ok(m.aim(0, 1, 3, COUNT_MS + 600 as i64) == "", "an aim for a move already played is dropped");
   t.ok(said(m, "\"t\":\"placed\",\"seat\":0,\"n\":1,\"piece\":\{first},\"grid\":\{ps[3].grid},\"row\":\{ps[3].row},\"col\":\{ps[3].col}"), "everyone hears it");
   t.ok(said(m, "\"ms\":500"), "timed by the match's clock");
   t.ok(m.move(0, 1, 3, COUNT_MS + 900 as i64) == "" && m.seats.get(0).count() == 1, "the same move again is the same move");

@@ -101,7 +101,7 @@ import { dualWeights } from "./dualweights.wac";
 import { GRADE_BOUNDS, NONE, bestIncluding, bestOf, gradeClassFor, gradeFor, lookValue, pieceValue, topOf, unbase64 } from "./judge.wac";
 import { ago, numberIn, pushLines, textIn } from "./lines.wac";
 import { reviewMain } from "./review.wac";
-import { AIM_TOP, ENDING, ROWS, WARNED, TOP_ROW, badge, cellsOf, coloured, drawRace, ordinal, px, render, renderPreview, svgPart, thousands, whole } from "./draw.wac";
+import { AIM_TOP, COLOURS, ENDING, ROWS, WARNED, TOP_ROW, badge, cellsOf, coloured, drawRace, ordinal, px, render, renderPreview, svgPart, thousands, whole } from "./draw.wac";
 import { COUNTING, DONE, HOLD_MS, LEAD_BONUS, LEAD_MS, LOBBY, NOTCHES, PLAYING, Rival, RoomView, UNHEARD, handicapShown, multiplierOf, nameOf } from "./room.wac";
 import { RATE, landing, tick, clearing, bell, droop, fall, win, music } from "./sounds.wac";
 
@@ -1907,6 +1907,10 @@ export async i32 main(Page page) {
   Element[] rivalTiles = Element[]();
   Element[] rivalRanks = Element[]();
   string[] rivalLooks = string[]();
+  /** The aim last told to the room: the placement, the move it was for, and when. */
+  i32 aimSaid = -1;
+  i32 aimSaidFor = 0;
+  f64 aimSaidAt = 0.0;
   // A room's match on the screen (`.race`): its menu open, and what was last written of it.
   bool raceMenu = false;
   string shellShown = "";
@@ -3398,11 +3402,24 @@ export async i32 main(Page page) {
         roomNote.text("");
         showLink(roomNote, "watch#\{roomCode}", "Watch this room on another screen →");
       }
+      // Where this piece is aimed, told to the room when it changes and at most ten times a second: the newest
+      // placement only, so a sweep across the board is a few lines, and a move never waits behind them.
+      if (seated && room.state == PLAYING && myPlace == 0 && !over && piece >= 0 && roomSock.len() > 0 && now - aimSaidAt >= 100.0) {
+        i32 aimNumber = roomBase + moves.len() + 1;
+        i32 aimNow = hovered();
+        if (aimNow != aimSaid || aimNumber != aimSaidFor) {
+          // Aiming nowhere is only worth saying if somewhere was said for this piece.
+          if (aimNow >= 0 || aimNumber == aimSaidFor) { roomSock[0].send("{\"t\":\"aim\",\"n\":\{aimNumber},\"choice\":\{aimNow}}"); }
+          aimSaid = aimNow;
+          aimSaidFor = aimNumber;
+          aimSaidAt = now;
+        }
+      }
       for (i32 x = 0; x < rivalSeats.len(); x++) {
         Rival r = room.seats.get(rivalSeats[x]);
         if (!r.stale) { continue; }
         r.stale = false;
-        rivalCanvases[x].pixels(10 * TINY, ROWS * TINY, render(r.colours, TINY, 0, i32[](), i32[](), i32[](), r.place == 0 && r.over, false));
+        rivalCanvases[x].pixels(10 * TINY, ROWS * TINY, renderPreview(r.colours, TINY, r.aimPiece, i32[](), r.aiming(), i32[](), r.place == 0 && r.over, false, COLOURS[r.aimPiece]));
         rivalScores[x].text(thousands(r.shown()) + (r.handicap != 1.0 ? " " + r.scaled() : ""));
         rivalStatus[x].text(r.place > 0 ? "\{ordinal(r.place)} place" : ("\{r.board.linesCleared} lines" + (r.over ? " · topped out" : (r.here ? "" : " · away"))));
         rivalStatus[x].attr("class", r.place > 0 ? "placed" : "");

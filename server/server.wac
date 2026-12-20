@@ -58,7 +58,7 @@ import { Sys, Socket, TimedOut } from "std";
 import { Result, Vec, Map, hashString, stringEq } from "core";
 import { crypto.sha256 } from "wac";
 import { json.parse, json.JsonValue } from "wac";
-import { COUNTING, DONE, LOBBY, LOG_WIDTH, Match, NOTCHES, PLAYING, Seat, handicapText, quoted } from "./match.wac";
+import { COUNTING, DONE, LOBBY, LOG_WIDTH, MAX_SEATS, Match, NOTCHES, PLAYING, Seat, handicapText, quoted } from "./match.wac";
 import { BAD, MORE, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, Parsed, Reader, closeFrame, frame, handshake, textFrame, validKey } from "./ws.wac";
 
 /** The largest request taken, head and body, and the largest move. */
@@ -107,6 +107,9 @@ static f64 JOIN_BURST = 20.0;
 /** A room's messages on one socket: per second, and in a burst. Not by address: a household plays from one. */
 static f64 SAY_RATE = 10.0;
 static f64 SAY_BURST = 60.0;
+/** Aims a second from one socket, counted apart from what it says, so aiming never spends a move's allowance. */
+static f64 AIM_RATE = 12.0;
+static f64 AIM_BURST = 24.0;
 /** How often a match's clock is looked at; and how long a room is kept with nobody in it, mid-match and otherwise. */
 static i32 TICK_MS = 250;
 static i64 MATCH_LEFT_MS = 3600000 as i64;
@@ -127,6 +130,8 @@ struct Conn {
   /** When a frame last came from it, and whether it has been asked since (a ping) if it is still there. */
   i64 heard;
   bool asked;
+  /** The newest aim waiting to be sent, a seat each, or nothing for a seat (`aimTo`). */
+  Vec<u8[]> aims;
 }
 
 struct Room {
@@ -1172,9 +1177,35 @@ void sendTo(Conn to, u8[] bytes) {
   }
 }
 
+/**
+ * Where a seat is aiming, for one socket. An aim is worth nothing once there is a newer one, so it never joins the
+ * queue: each seat has one place for its newest, which the next send takes after everything in the queue. A socket
+ * that is slow to take a send so gets fewer aims, not later ones, and the lines that matter are never behind them.
+ */
+void aimTo(Conn to, i32 seat, u8[] frame) {
+  if (!to.open || seat < 0 || seat >= MAX_SEATS) { return; }
+  while (to.aims.len() <= seat) { to.aims.push(u8[]()); }
+  to.aims.set(seat, frame);
+  if (!to.pumping) {
+    to.pumping = true;
+    pump(to);
+  }
+}
+
+bool aimsWaiting(Conn to) {
+  for (i32 i = 0; i < to.aims.len(); i++) { if (to.aims.get(i).len() > 0) { return true; } }
+  return false;
+}
+
 async void pump(Conn to) {
-  while (to.open && to.queue.len() > 0) {
-    // Everything waiting goes as one send.
+  while (to.open && (to.queue.len() > 0 || aimsWaiting(to))) {
+    // Everything waiting goes as one send: the queue, then each seat's newest aim.
+    for (i32 i = 0; i < to.aims.len(); i++) {
+      if (to.aims.get(i).len() > 0) {
+        to.queue.push(to.aims.get(i));
+        to.aims.set(i, u8[]());
+      }
+    }
     i32 n = 0;
     for (i32 i = 0; i < to.queue.len(); i++) { n += to.queue.get(i).len(); }
     u8[] all = u8[].filled(n, 0 as u8);
@@ -1239,8 +1270,30 @@ void unseat(Room room, i32 i) {
   }
 }
 
+/** Whether a frame is an aim, told from how it starts, so one is counted before it is read. */
+bool isAim(u8[] payload) {
+  u8[] head = "{\"t\":\"aim\"".toBytes();
+  if (payload.len() < head.len()) { return false; }
+  for (i32 i = 0; i < head.len(); i++) { if (payload[i] != head[i]) { return false; } }
+  return true;
+}
+
 async void roomMessage(Sys sys, Config c, Room room, Conn me, u8[] payload) {
   i64 now = (await sys.clock().nowMillis()).unwrap();
+  if (isAim(payload)) {
+    // Passed on to the others, newest only (`aimTo`); one too many is dropped and nothing said.
+    if (me.seat < 0 || !take(c, "aim \{me.sock.handle}", AIM_RATE, AIM_BURST, now)) { return; }
+    auto aimed = parse(payload);
+    if (aimed.isErr() || aimed.ok()!.object() is null) { return; }
+    i64 n = wholeOf(aimed.ok()!.member("n"));
+    i64 choice = wholeOf(aimed.ok()!.member("choice"));
+    if (n < 1 as i64 || n > 1000000 as i64 || choice < -1 as i64 || choice > 1000 as i64) { return; }
+    string line = room.game.aim(me.seat, n as~ i32, choice as~ i32, now);
+    if (line.len() == 0) { return; }
+    u8[] frame = textFrame(line);
+    for (i32 i = 0; i < room.conns.len(); i++) { if (room.conns.get(i).seat != me.seat) { aimTo(room.conns.get(i), me.seat, frame); } }
+    return;
+  }
   if (!take(c, "say \{me.sock.handle}", SAY_RATE, SAY_BURST, now)) {
     // Said rather than dropped, so a page whose move went unheard knows to ask where it stands.
     tell(me, "{\"t\":\"no\",\"n\":0,\"why\":\"Too fast.\"}");
@@ -1380,7 +1433,7 @@ async void roomUpgrade(Sys sys, Config c, Request r, Socket sock) {
   string account = id.len() > 0 && !(await deleted(sys, c, id)) ? accountOf(c, hashed(id)) : "";
   if ((await sock.send(handshake(key))).isErr()) { return; }
   sys.stderr().write("101 GET /api/room (socket)\n".toBytes());
-  Conn me = Conn(sock, -1, true, account, false, r.address, Vec.create(), false, now, false);
+  Conn me = Conn(sock, -1, true, account, false, r.address, Vec.create(), false, now, false, Vec.create());
   room.conns.push(me);
   room.emptySince = 0 as i64;
   c.sockets[0] = c.sockets[0] + 1;
