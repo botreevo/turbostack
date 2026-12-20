@@ -1,8 +1,8 @@
 // The game: a 20×10 board, the seven pieces, where each can be put, and what that scores.
 //
-// **These are turbostack's rules, exactly**, because the number to beat was measured under them and a different
+// **Training and comparison use the original rules**, because the number to beat was measured under them and a different
 // game would make the comparison meaningless. `turbostack-compare` checks it: for thousands of positions and every
-// piece, the placements found here are the original's, in the original's order — which matters, since the first of
+// piece, the placements returned by `placements` are the original's, in the original's order — which matters, since the first of
 // equally valued placements is the one a greedy player takes.
 //
 // - A piece may go wherever it can be dropped straight down to rest, or where one rotation either way, or one column's
@@ -224,6 +224,84 @@ export struct Board {
     return found.toArray();
   }
 
+  /**
+   * All landings in live play. A move may descend one row, slide one column or turn
+   * a quarter turn in place, even on a ledge. No upward moves or wall kicks.
+   * Keep placements() as a prefix: replays and room messages use numeric choices.
+   */
+  Placement[] reachablePlacements(this, i32 piece) {
+    // One mask per (rotation, grid column), bit 19-row. Include the space
+    // above the board and an empty sentinel at either end of each rotation.
+    i32 turns = FIRST[piece * 4 + 3] + 1;
+    i32 stride = 14;
+    i32 size = turns * stride;
+    i32[] free = i32[].filled(size, 0);
+    i32[] drop = i32[].filled(size, 0);
+    i32[] legacy = i32[].filled(size, 0);
+    i32[] reach = i32[].filled(size, 0);
+    for (i32 r = 0; r < turns; r++) {
+      i32 base = (piece * 4 + r) * 8;
+      for (i32 col = -2; col <= 9; col++) {
+        i32 blocked = 0;
+        for (i32 c = base; c < base + 8; c += 2) {
+          i32 j = col + CELLS[c + 1];
+          if (j < 0 || j >= 10) { blocked = 0xffffff; break; }
+          i32 dy = CELLS[c];
+          blocked = blocked | (this.cols[j] << dy) | ((1 << dy) - 1);
+        }
+        i32 k = r * stride + col + 3;
+        free[k] = 0xffffff ^ blocked;
+        drop[k] = (0xffffff << bitLength(blocked)) & 0xffffff;
+      }
+    }
+
+    // The first pass reproduces canFitAt: straight down plus at most one
+    // sideways move or turn. Then propagate all paths until none can grow.
+    bool first = true;
+    bool changed = true;
+    while (changed) {
+      changed = false;
+      i32[] from = first ? drop : reach;
+      for (i32 r = 0; r < turns; r++) {
+        i32 cw = ((r + 1) % turns - r) * stride;
+        i32 ccw = ((r + turns - 1) % turns - r) * stride;
+        for (i32 k = r * stride + 1; k < (r + 1) * stride - 1; k++) {
+          if (free[k] == 0) { continue; }
+          i32 here = from[k];
+          i32 next = here | (free[k] & ((here >>> 1) | from[k - 1] | from[k + 1] | from[k + cw] | from[k + ccw]));
+          if (first) { legacy[k] = next; }
+          if (next != here) { changed = true; }
+          reach[k] = next;
+        }
+      }
+      first = false;
+    }
+
+    // The same supporting cells, in the same order, as placements(). Clear
+    // each emitted bit so pieces with multiple supports only appear once.
+    i32[] rest = this.restPositions();
+    Vec<Placement> found = Vec.create();
+    Vec<Placement> extra = Vec.create();
+    for (i32 r = 0; r < turns; r++) {
+      i32 slot = piece * 4 + r;
+      for (i32 c = slot * 8; c < slot * 8 + 8; c += 2) {
+        for (i32 p = 0; p < rest.len(); p += 2) {
+          i32 row = rest[p] - CELLS[c];
+          i32 col = rest[p + 1] - CELLS[c + 1];
+          i32 k = r * stride + col + 3;
+          i32 bit = 1 << (19 - row);
+          if ((reach[k] & bit) == 0) { continue; }
+          reach[k] = reach[k] ^ bit;
+          Placement landing = Placement(GRIDS[slot], row, col);
+          if ((legacy[k] & bit) != 0) { found.push(landing); }
+          else { extra.push(landing); }
+        }
+      }
+    }
+    for (i32 i = 0; i < extra.len(); i++) { found.push(extra.get(i)); }
+    return found.toArray();
+  }
+
   /** The board after `p`: the piece in, full rows cleared and scored, and the game over if it has ended. */
   Board after(this, Placement p) {
     Board b = this.clone();
@@ -240,10 +318,13 @@ export struct Board {
     return b;
   }
 
-  /** Every board `piece` can make from this one, in the original's order. */
+  /** Training uses the original choices. Live lookahead uses every reachable landing. */
   Board[] choices(this, i32 piece) {
-    Placement[] ps = this.placements(piece);
-    Board[] out = Board[].filled(ps.len(), this.clone());
+    return this.successors(this.placements(piece));
+  }
+
+  Board[] successors(this, Placement[] ps) {
+    Board[] out = Board[].filled(ps.len(), this);
     for (i32 k = 0; k < ps.len(); k++) { out[k] = this.after(ps[k]); }
     return out;
   }

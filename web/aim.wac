@@ -1,13 +1,19 @@
 import { Placement } from "../src/board.wac";
 
-// Board.placements enumerates grids clockwise, grouping each distinct orientation
-// exactly once. Skip unavailable orientations and repeated grids (I, S, Z, O).
+// Every orientation has a straight drop on a live board. Its first occurrence
+// is in clockwise order, even when more tucks follow the original choices.
 export i32 nextGrid(Placement[] ps, i32 current) {
-  for (i32 offset = 1; offset < ps.len(); offset++) {
-    i32 grid = ps[(current + offset) % ps.len()].grid;
-    if (grid != ps[current].grid) { return grid; }
+  i32[] grids = i32[].filled(4, 0);
+  i32 count = 0;
+  for (Placement p in ps) {
+    i32 i = 0;
+    while (i < count && grids[i] != p.grid) { i++; }
+    if (i < count) { continue; }
+    if (count > 0 && grids[count - 1] == ps[current].grid) { return p.grid; }
+    grids[count] = p.grid;
+    count++;
   }
-  return ps[current].grid;
+  return grids[0];
 }
 
 // Zero means automatic orientation. The same test drives the Dev region map.

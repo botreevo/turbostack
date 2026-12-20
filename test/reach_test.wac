@@ -1,0 +1,108 @@
+import { Check } from "./check.wac";
+import { Board, Placement, PIECE_I } from "../src/board.wac";
+import { Pieces } from "../src/game.wac";
+import { COUNT_MS, Match, Seat } from "../server/match.wac";
+import { nextGrid } from "../web/aim.wac";
+
+i32 well(Placement[] ps) {
+  for (i32 k = 0; k < ps.len(); k++) {
+    Placement p = ps[k];
+    if (p.grid == 0x2222 && p.row == 14 && p.col == 0) { return k; }
+  }
+  return -1;
+}
+
+export string test_slide_off_a_ledge_then_drop_in_a_room() {
+  Check t = Check.create();
+  Board b = Board.empty(130);
+  i32[] rows = [512, 920, 924, 574, 798, 830, 830, 894, 894, 894, 1022, 1022];
+  for (i32 i = 0; i < rows.len(); i++) {
+    for (i32 j = 0; j < 10; j++) {
+      if ((rows[i] & (512 >>> j)) != 0) { b.flip(8 + i, j); }
+    }
+  }
+  // The I rests in column 3 at row 11, slides left, then falls three more rows.
+  Placement[] old = b.placements(PIECE_I);
+  Placement[] ps = b.reachablePlacements(PIECE_I);
+  i32 k = well(ps);
+  t.ok(well(old) == -1 && k >= old.len(), "landing underneath the overhang");
+  if (k >= 0) {
+    Match m = Match.create(7);
+    m.join("a", "", "a");
+    m.join("b", "", "b");
+    m.start(0 as i64);
+    m.tick(COUNT_MS);
+    m.pieceAt(0);
+    m.dealt.set(0, PIECE_I);
+    Seat seat = m.seats.get(0);
+    seat.board = b;
+    t.ok(m.move(0, 1, k, COUNT_MS) == "", "referee accepts the tuck");
+    t.ok(m.seats.get(0).board.compact() == b.after(ps[k]).compact(), "same result in the room");
+  }
+  b.flip(11, 2);
+  t.ok(well(b.reachablePlacements(PIECE_I)) == -1, "no teleport into the sealed well");
+  return t.report();
+}
+
+// Independent search one cell at a time. Each state is (row, rotation, col)
+// packed as a queue index. No column masks or rest-position logic.
+bool verify(Board b, i32 piece) {
+  Placement[] old = b.placements(piece);
+  Placement[] ps = b.reachablePlacements(piece);
+  if (ps.len() < old.len()) { return false; }
+  for (i32 k = 0; k < old.len(); k++) {
+    if (ps[k].grid != old[k].grid || ps[k].row != old[k].row || ps[k].col != old[k].col) { return false; }
+  }
+  i32[] grids = i32[].filled(4, 0);
+  i32 turns = 0;
+  for (Placement p in Board.empty(130).placements(piece)) {
+    if (turns == 0 || grids[turns - 1] != p.grid) { grids[turns] = p.grid; turns++; }
+  }
+  bool[] seen = bool[].filled(20 * 48, false);
+  i32[] queue = i32[].filled(20 * 48, 0);
+  i32 tail = 0;
+  for (i32 i = 0; i < turns * 12; i++) {
+    if (!b.overlapsAt(piece * 4 + i / 12, 0, i % 12 - 2)) {
+      queue[tail] = i; tail++;
+      seen[i] = true;
+    }
+  }
+  i32 count = 0;
+  for (i32 head = 0; head < tail; head++) {
+    i32 state = queue[head];
+    i32 row = state / 48;
+    i32 col = state % 12 - 2;
+    i32 r = state / 12 % 4;
+    if (b.overlapsAt(piece * 4 + r, row + 1, col)) {
+      i32 at = -1;
+      for (i32 k = 0; k < ps.len(); k++) {
+        if (ps[k].row == row && ps[k].col == col && ps[k].grid == grids[r]) { at = k; }
+      }
+      if (at < 0 || nextGrid(ps, at) != grids[(r + 1) % turns]) { return false; }
+      count++;
+    }
+    for (i32 d = 0; d < 5; d++) {
+      i32 y = row + (d == 0 ? 1 : 0);
+      i32 x = col + (d == 1 ? 1 : d == 2 ? -1 : 0);
+      i32 turn = (r + (d == 3 ? 1 : d == 4 ? turns - 1 : 0)) % turns;
+      if (b.overlapsAt(piece * 4 + turn, y, x)) { continue; }
+      i32 next = y * 48 + turn * 12 + x + 2;
+      if (!seen[next]) { seen[next] = true; queue[tail] = next; tail++; }
+    }
+  }
+  return count == ps.len();
+}
+
+export string test_all_landings_match_single_step_search_and_preserve_choice_numbers() {
+  Pieces rng = Pieces.seeded(19);
+  Board b = Board.empty(130);
+  for (i32 i = 0; i < 128; i++) {
+    for (i32 piece = 0; piece < 7; piece++) {
+      if (!verify(b, piece)) { return "board \{i}, piece \{piece}"; }
+    }
+    Placement[] ps = b.reachablePlacements(rng.next());
+    b = b.after(ps[(rng.uniform() * (ps.len() as f64)).floor() as~ i32]);
+    if (b.finished) { b = Board.empty(130); }
+  }
+  return "";
+}

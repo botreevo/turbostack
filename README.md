@@ -17,9 +17,14 @@ television (`web/watch.wac`). Off by default, and they can download or delete it
 
 ## The game
 
-`src/board.wac` is turbostack's game exactly: a 20×10 board, the seven pieces, placements by drop, one rotation or one
+Training and score comparisons use the original rules in `src/board.wac`: a 20×10 board, the seven pieces, placements by drop, one rotation or one
 shift, 40/100/300/1,200 for one to four lines, 130 lines a game, and a stack above 15 rows ending it. turbostack-compare
 checks it against the original: 495,466 choices from 3,000 positions, all identical and in the same order.
+
+Live games use `Board.reachablePlacements`. From above the stack, pieces can move down one row, slide one column
+or rotate a quarter turn in place, including while supported. Only resting positions are offered. Room messages and
+replays use choice numbers, so the original choices come first in their original order. Run `wac run tools/reachspeed.wac`
+to compare enumeration, building the resulting boards and CPU evaluation with a fresh dual network.
 
 ## The number to beat
 
