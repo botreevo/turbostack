@@ -15,6 +15,24 @@ The primary metrics are points per 100 drops under continuous play and total poi
 
 The 16 networks averaged 6,426 over their last minute. A different cohort of 64 averaged 6,439 with weights frozen for 100,000 more countdown decisions each from their final live states. The chart rounds their mean 28.2 minutes to 30. This is weak evidence for improvement after 15 minutes. The sharp early rise occurs at different times by seed. The [older pool](results/zen-64.csv) recorded only four checkpoints per network. Its [fixed-horizon re-evaluation](results/checkpoint-replay.csv) averaged 6,710, 6,787, 6,835 and 6,842 at updates 8k, 16k, 24k and 32k. One failed attempt was replaced. Do not compare those rolling scores directly to the countdown training curve.
 
+## Network width
+
+| Width | Seeds | Run time (relative) | Final 1,000 updates | SD | Range | Top-outs per final 1,000 updates | Collapse retries |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 16 | 0.37× | 6,112 | 319 | 5,422–6,453 | 4,764 | 1 |
+| 16 | 16 | 0.53× | 6,386 | 163 | 5,935–6,580 | 4,023 | 0 |
+| 32 | 16 | 1× | 6,413 | 90 | 6,259–6,587 | 3,832 | 0 |
+| 64 | 16 | 2.66× | 6,429 | 96 | 6,264–6,566 | 3,804 | 1 |
+
+Baseline configuration (four disjoint bands, 17,000 updates), changing only `WIDTH`. All four cohorts ran on one machine with four concurrent workers. Width 32 took 537 s per run there, so use the relative times, not the absolute times in the table above. [Per-seed data](results/width-sweep.csv) is reproducible with `make ARCH=native WIDTH=$w BUILD=build-w$w all` and then `COMPUTE_INPUT=build-w$w WORKERS=4 python3 tools/pool.py 16 17000`.
+
+![Width sweep curves](results/width-sweep.png)
+
+- Width 32 is enough. Width 64 adds 16 ± 33 points (standard error), so the difference is not distinguishable from zero, and costs 2.7× the time. The plateau near 5,500 and the slow climb to about 6,400 have the same shape at every width, so they are not a capacity limit.
+- Narrow networks learn more per second but are less stable. Width 8 runs peak at a mean of about 6,330 in some 1,000-update window, and 13 of the 16 then lose ground. Runs 1, 9 and 15 lose 600 to 900 points. Width 16 has one weak seed (5,935).
+- Wider networks jump earlier when counted in updates. The median run reaches a trailing-100 score of 5,000 at update 659 for width 8 and update 408 for width 64. Measured in seconds, the order reverses.
+- At equal elapsed time, the narrowest width that has not degraded leads. That is width 16 until about 280 s and width 32 after that. Width 64 never leads within 17,000 updates.
+
 ## Ensemble size and symmetry
 
 [Manifest](results/zen-lineages.json) fixes four disjoint groups A–D of 16. At each size, partition each group into consecutive blocks once. This tests 124 policies. Each plays 100,000 scored H100 drops across 40 slots after 1,000 warm-up rounds and 512 shared countdown races from empty. Top-outs count in the denominator. A dead slot copies a uniformly chosen survivor and keeps its piece stream.
