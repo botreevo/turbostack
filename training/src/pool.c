@@ -5,12 +5,33 @@ int main(int argc,char**argv){
           WIDTH,CAP,ROLL,SLIDING,sizeof(Net));
    return 0;
  }
- assert(argc==3);int rounds=atoi(argv[2]);assert(rounds>0&&rounds%4==0);
- init(strtoul(argv[1],NULL,10));double start=now();
- int stalled=0;
- FILE *logfile=fopen("training.csv","w");assert(logfile);
- fprintf(logfile,"update,seconds,points,topouts,tetrises,height_sum,empty_visits\n");
- for(int r=1;r<=rounds;r++){
+ // train SEED ROUNDS, or train --resume STATE ROUNDS to continue a finished run to ROUNDS
+ // updates in total. Resuming appends to the run's training.csv, which must be in the working
+ // directory, and continues its elapsed time and cumulative counters.
+ int resume=argc==4 && strcmp(argv[1],"--resume")==0;
+ assert(argc==3 || resume);int rounds=atoi(argv[resume?3:2]),done=0;assert(rounds>0&&rounds%4==0);
+ double start=now();int stalled=0;
+ if(resume){
+  initTables();initBasis();
+  FILE *f=fopen(argv[2],"rb");assert(f);
+  assert(fread(&s,sizeof s,1,f)==1 && fread(live,sizeof live,1,f)==1 &&
+  fread(stream,sizeof stream,1,f)==1 && fread(&shuffle,sizeof shuffle,1,f)==1 &&
+  fread(&donors,sizeof donors,1,f)==1 && fread(phase,sizeof phase,1,f)==1 &&
+  fread(&cursor,sizeof cursor,1,f)==1 && fread(&done,sizeof done,1,f)==1 && fgetc(f)==EOF);
+  assert(!fclose(f));assert(done<rounds);
+  build(&s.net,&online);build(&s.target,&slow);
+  FILE *log=fopen("training.csv","r");assert(log);
+  char line[256];int u=0;double sec=0;long long topouts;assert(fgets(line,sizeof line,log));
+  while(fgets(line,sizeof line,log)){
+   assert(sscanf(line,"%d,%lf,%*d,%lld,%*d,%*d,%lld",&u,&sec,&topouts,&empty_visits)==4);
+   train_deaths+=topouts;stalled=topouts==N?stalled+1:0;
+  }
+  assert(!fclose(log));assert(u==done);
+  start-=sec;
+ }else init(strtoul(argv[1],NULL,10));
+ FILE *logfile=fopen("training.csv",resume?"a":"w");assert(logfile);
+ if(!resume)fprintf(logfile,"update,seconds,points,topouts,tetrises,height_sum,empty_visits\n");
+ for(int r=done+1;r<=rounds;r++){
   long long before=train_deaths;
   train();
   stalled=train_deaths-before==N?stalled+1:0;
