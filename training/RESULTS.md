@@ -33,6 +33,54 @@ Baseline configuration (four disjoint bands, 17,000 updates), changing only `WID
 - Wider networks jump earlier when counted in updates. The median run reaches a trailing-100 score of 5,000 at update 659 for width 8 and update 408 for width 64. Measured in seconds, the order reverses.
 - At equal elapsed time, the narrowest width that has not degraded leads. That is width 16 until about 280 s and width 32 after that. Width 64 never leads within 17,000 updates.
 
+## Horizon 500 at width 16
+
+| Countdown horizon | Seeds | Final 1,000 updates | SD | SE | Range | Top-outs per final 1,000 updates | Collapse retries | Update to 5,000 (median) | Seconds per run |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 500 | 64 | 6,365 | 299 | 37 | 5,797–6,845 | 1,122 | 2 | 692 | 384 |
+| 100 | 16 | 6,466 | 107 | 27 | 6,273–6,624 | 4,039 | 0 | 464 | 368 |
+
+Width 16, four disjoint bands, 30,000 updates, otherwise baseline. Only `CAP` differs. Both pools ran on one 4-core machine with four workers, one pool after the other. Scores are points per 100 training pieces. [Per-seed data](results/horizon-500.csv).
+
+![Horizon 500 vs 100 curves](results/horizon-500-v1.png)
+
+- In training, horizon 500 scores 101 ± 46 (standard error) less than horizon 100, and tops out a quarter as often. The two scores measure different objectives.
+- Horizon 500 is bimodal. 27 of 64 seeds finish above 6,450, at 6,455–6,845, and the best 15 beat every control. The rest finish at 5,797–6,396. The high group scores through Tetrises (46,700 against 41,100 per final 1,000 updates) and tops out no more often.
+- Horizon 500 learns more slowly. After the first jump it falls back to about 4,700 for several thousand updates, where horizon 100 holds about 5,500. The median run reaches a trailing-100 score of 5,000 at update 692, against 464.
+- It is less stable late. A run's best 1,000-update window beats its final window by a mean of 166 (median 118, maximum 571). 12 of 64 runs lose more than 300 points from their best. For horizon 100 the mean is 97 and the maximum 184.
+- The cost per update hardly changes: 384 s against 368 s per run.
+
+### Evaluation in a shared game
+
+[Per-model evaluations](results/horizon-500-eval.csv) used each final EMA model alone, on blocks 0–15. Every model saw the same streams: 320,000 continuous pieces after warm-up and 4,096 races from empty. Differences are between group means, with standard errors over models.
+
+| Game | Horizon 500 | Horizon 100 | Difference |
+|---|---:|---:|---:|
+| 100-piece countdown races, both planning at ≤100 | 5,498 | 6,046 | −548 ± 60 |
+| Continuous play, both planning at 100 (points/100) | 6,513 | 6,687 | −173 ± 56 |
+| 500-piece countdown races | 28,981 | 28,828 | +153 ± 343 |
+| Continuous play, each at its own cap (points/100) | 6,288 | 6,687 | −398 ± 59 |
+| Deaths per million, same | 358 | 694 | |
+
+- On horizons up to 100, the horizon-500 models are clearly worse. Only a fifth of their training decisions have 100 or fewer pieces remaining.
+- In 500-piece races the groups are indistinguishable. A horizon-100 model there plans 100 ahead until the last 100 pieces, then counts down (`RACE_H=500 PLAY_H=100`). It never needs extrapolation. The horizon-500 model plans over the true remaining horizon. Its scores vary more by seed (SD 1,774 against 1,047). The bimodal split carries over: the high training group averages 29,941, the rest 28,280.
+- Planning 500 ahead halves deaths in continuous play but gives up 6% of points.
+- Training to horizon 500 does not lift the plateau near 6,450. It splits the seeds into a stronger and a weaker strategy. Picking the best seeds by training score might help, but the experiment does not test that selection on fresh streams.
+
+```sh
+make ARCH=native WIDTH=16 CAP=500 BUILD=build-w16-c500 all
+make ARCH=native WIDTH=16 CAP=100 BUILD=build-w16-c100 all
+COMPUTE_INPUT=build-w16-c500 COMPUTE_OUTPUT=runs/w16-c500 WORKERS=4 python3 tools/pool.py 64 30000
+COMPUTE_INPUT=build-w16-c100 COMPUTE_OUTPUT=runs/w16-c100 WORKERS=4 python3 tools/pool.py 16 30000
+python3 tools/horizon.py runs/w16-c500 runs/w16-c100 --csv results/horizon-500.csv --plot results/horizon-500-v1.png
+make ARCH=native WIDTH=16 CAP=500 BUILD=build-e500-h500 CFLAGS=-DPLAY_H=500 build-e500-h500/eval
+make ARCH=native WIDTH=16 CAP=500 BUILD=build-e500-h100 CFLAGS=-DPLAY_H=100 build-e500-h100/eval
+make ARCH=native WIDTH=16 CAP=100 BUILD=build-e100-r500 CFLAGS="-DPLAY_H=100 -DRACE_H=500" build-e100-r500/eval
+make ARCH=native WIDTH=16 CAP=100 BUILD=build-e100-h100 build-e100-h100/eval
+python3 tools/evalpool.py results/horizon-500-eval.csv build-e500-h500:runs/w16-c500 build-e500-h100:runs/w16-c500 \
+  build-e100-r500:runs/w16-c100 build-e100-h100:runs/w16-c100
+```
+
 ## Ensemble size and symmetry
 
 [Manifest](results/zen-lineages.json) fixes four disjoint groups A–D of 16. At each size, partition each group into consecutive blocks once. This tests 124 policies. Each plays 100,000 scored H100 drops across 40 slots after 1,000 warm-up rounds and 512 shared countdown races from empty. Top-outs count in the denominator. A dead slot copies a uniformly chosen survivor and keeps its piece stream.
