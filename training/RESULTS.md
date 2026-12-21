@@ -67,6 +67,23 @@ Width 16, four disjoint bands, 30,000 updates, otherwise baseline. Only `CAP` di
 - Planning 500 ahead halves deaths in continuous play but gives up 6% of points.
 - Training to horizon 500 does not lift the plateau near 6,450. It splits the seeds into a stronger and a weaker strategy. Picking the best seeds by training score might help, but the experiment does not test that selection on fresh streams.
 
+### Ensembles
+
+On fresh blocks 16–31, ensembles average members' raw predicted points, as in `build/eval`. Single networks were picked on blocks 0–15. Differences are paired over the same 4,096 races.
+
+| Player | 500-piece races | Continuous points/100 | Deaths per million |
+|---|---:|---:|---:|
+| Horizon 500, all 64 averaged | 28,982 | 6,116 | 178 |
+| Horizon 500, best single (run 16) | 31,762 | 6,879 | 234 |
+| Horizon 500, best by training score (run 49) | 20,263 | 5,413 | 1,172 |
+| Horizon 100, all 16 averaged (plans ≤100) | 31,452 | 7,102 | 525 |
+| Horizon 100, best single (run 15) | 31,111 | 6,804 | 475 |
+
+- Averaging all 64 horizon-500 networks plays no better than their average member (28,981), and 2,781 ± 149 worse than run 16. It plays very safely: it has the fewest deaths but also the fewest points. Six of the seven single networks retested beat it.
+- Averaging works for horizon 100. The 16-control ensemble beats its best member by 341 ± 192 in races and 298 ± 43 in continuous play, as the width-32 ensembles above did. It ties run 16 (run 16 leads by 311 ± 179) and beats the 64-network ensemble by 2,470 ± 168.
+- On blocks 16–19, averaging only the 27 seeds that trained above 6,450 is worse still, 2,470 ± 256 below all 64. Averaging the other 37 is 1,608 ± 261 better than all 64. The networks that are strongest alone combine worst. Mutually incompatible strategies, such as wells in different columns, would explain this, but that remains untested. Dropping run 49 changes nothing (+155 ± 204).
+- Training score is a poor guide to long races. Run 49 had the best final training score but scores 20,263 in 500-piece races, while it is normal at horizon 100 (5,805 in 100-piece races).
+
 ```sh
 make ARCH=native WIDTH=16 CAP=500 BUILD=build-w16-c500 all
 make ARCH=native WIDTH=16 CAP=100 BUILD=build-w16-c100 all
