@@ -29,9 +29,28 @@ Baseline configuration (four disjoint bands, 17,000 updates), changing only `WID
 ![Width sweep curves](results/width-sweep.png)
 
 - Width 32 is enough. Width 64 adds 16 ± 33 points (standard error), so the difference is not distinguishable from zero, and costs 2.7× the time. The plateau near 5,500 and the slow climb to about 6,400 have the same shape at every width, so they are not a capacity limit.
-- Narrow networks learn more per second but are less stable. Width 8 runs peak at a mean of about 6,330 in some 1,000-update window, and 13 of the 16 then lose ground. Runs 1, 9 and 15 lose 600 to 900 points. Width 16 has one weak seed (5,935).
+- Narrow networks learn more per second, but width 8 dips in the middle of training: its mean falls from about 6,100 to 6,000 between updates 9k and 15k, with some seeds much lower. The 68k continuation below shows the dip is temporary. Width 16 has one weak seed at 17k (5,935).
 - Wider networks jump earlier when counted in updates. The median run reaches a trailing-100 score of 5,000 at update 659 for width 8 and update 408 for width 64. Measured in seconds, the order reverses.
 - At equal elapsed time, the narrowest width that has not degraded leads. That is width 16 until about 280 s and width 32 after that. Width 64 never leads within 17,000 updates.
+
+### Continued to 68,000 updates
+
+All 64 runs were resumed from their saved state (`tools/extend.py`, exactly equivalent to training straight through) to 4× their length. None collapsed.
+
+| Width | 16–17k | 33–34k | 50–51k | 67–68k | Change from 17k to 68k |
+|---:|---:|---:|---:|---:|---:|
+| 8 | 6,112 (319) | 6,236 (244) | 6,298 (147) | 6,332 (124) | +220 ± 67 |
+| 16 | 6,386 (163) | 6,484 (108) | 6,452 (98) | 6,502 (51) | +116 ± 43 |
+| 32 | 6,413 (90) | 6,444 (74) | 6,453 (69) | 6,486 (93) | +73 ± 30 |
+| 64 | 6,429 (96) | 6,431 (72) | 6,450 (62) | 6,487 (74) | +58 ± 29 |
+
+Means over each 1,000-update window, with the SD in brackets. [Per-seed data](results/width-sweep-68k.csv).
+
+![Width sweep to 68k updates](results/width-sweep-68k.png)
+
+- Widths 16, 32 and 64 plateau at the same level, about 6,450–6,500. They gain about 60–120 points over 51,000 more updates. Neither capacity nor training length is the limit, so the next experiments should change the training setup, such as the horizon, the targets or exploration.
+- Width 16 matches width 32 and width 64 at 68k, at 0.53× and 0.2× of their cost. Its seeds are the closest together.
+- Width 8 recovers from its mid-run dip and is still climbing, but it remains about 160 points below the other widths.
 
 ## Ensemble size and symmetry
 
