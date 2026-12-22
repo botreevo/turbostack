@@ -29,18 +29,22 @@ The CPU numbers here are measured. The GPU numbers are a model built on assumed 
 
 The hours are estimates from move times (2–4 µs a value, about 45 µs a pruned one-piece search, about 1 ms a two-piece one), not timed runs, and leave out playing the games. Labels are cheap, so the set can be large. A set that doesn't fit the 1660's 6 GB can be sent over in parts.
 
-**Whose boards.** A quarter from the teacher's play, a quarter from the teacher with 5% random moves, and half from a student already fitted to the same teacher. Our fits so far drew half their boards from the network as it learned, which a frozen set can't do.
+**Whose boards.** Half from the teacher's play and half from the teacher with 5% random moves. Earlier fits also drew boards from the network as it learned, but the pilot below found that adds nothing clear, so the set is made once.
 
 ### The known obstacles
 
 - **Fitted copies land about 600–900 below their teacher.** They were still improving when they stopped: points lost per decision fell from 10.1 to 7.5 over the second half of 20,000 steps in one fit, and four to five times the training took one shape from 25,609 to 26,569. More training is exactly what a GPU gives. Self-play then took one copy from 26,256 to about 27,500, so it is needed either way.
 - **Networks of our size take in about 5% of what search finds.** Widening the dense layer or the whole network didn't clearly help, but the network widened throughout got only a fifth of the passes. So a much larger network, trained fully, is untested, not ruled out. This is the main reason to try a GPU and also the main risk.
 - **The cheapest test of that** is a network of 5 times the arithmetic on ten times the search labels used before (5 million decisions). One pass is about 4 hours on one core with every landing used, or 7–20 minutes on the 1660. If it takes in no more than 15% of the search's gain on held-out games, stop there.
-- **Networks reach boards their teacher never does.** I expect a second round: fit, let the fitted network play, label 20–50% new boards from its games, and fit again. The pilot below tests this.
+- **A frozen set may cost about 270 points at the start,** if the pilot's result below carries over to longer fits. Two fixes are being tested.
 
 ### Pilot on our CPUs
 
-Turbo7 is running it: today's network fitted to the average of the student and the 27K network for 20,000 steps, on fresh boards with and without its own play, on frozen sets of 40,000 to 1.28 million decisions, and then on a second round with boards from the fitted network's own play. Two seeds, judged by races.
+Turbo7 fitted today's network to the average of the student and the 27K network, 20,000 steps of 64 decisions, two seeds, 2,048 races for each fit. [Full table](RESULTS.md#fitting-to-frozen-sets-of-decisions-pilot).
+
+- **A set can be used about eight times:** 160,000 decisions eight times scored 125 ± 84 more than 1.28 million once. Using 40,000 thirty-two times lost 167 ± 86. So 5–10 million decisions are plenty for 20,000 steps of 256, which take 5 million.
+- **The network's own boards aren't needed:** +39 ± 82 on fresh boards, and +10 ± 87 as a second round.
+- **One pass over a frozen set trails the same fit on fresh boards by 271 ± 85.** The likely cause is the start. Fresh boards begin nearly empty and fill up, while a shuffled set gives full boards from the first step, and at step 2,000 it was losing 51 points a decision against 12. Two fixes are being tested: the first 2,000 steps emptiest board first (`--easy 2000` in `fit.py`), and a learning rate that rises over 3,000 steps, not 500 (`--ramp 3000`).
 
 ### The code to run on the 1660
 
