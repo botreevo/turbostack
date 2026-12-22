@@ -36,13 +36,41 @@ python fitted/card.py card.json
 
 Send `card.json` back before starting anything long. It shows which batch size to use, whether `--compile` helps, and which network sizes fit in memory. If the 1660 is worth fewer than about 5 of our cores at every size, the plan isn't worth its trouble there.
 
-## 4. Fit
+## 4. Get the sets
+
+Keep each set in its own folder. The fit takes a folder and uses every `.tsf` file in it.
+
+**Search-valued decisions and the held-out ones: copy them.** They take hours to make, so they are kept in a private copy, compressed and in pieces under 100 MB. Andrew has the command to fetch it. Then, in its folder:
+
+```sh
+sha256sum -c SHA256SUMS && for f in *.tsf.xz; do xz -dk "$f"; done
+```
+
+Every line must say OK. If one doesn't, fetch that piece again.
+
+**The averaged decisions: make them here,** about 50 core-minutes. This needs the generator's code and weights, which come with the private copy (`GEN` and `WEIGHTS` below). Four seeds, one for each core:
+
+```sh
+GEN=...; WEIGHTS=...; mkdir -p sets/average
+make ARCH=native SPATIAL=1 WIDTH=16 CAP=340 DELTA=2 WITHGEN=$GEN BUILD=build-freeze freeze
+for s in 1 2 3 4; do GENERATOR_NET=$WEIGHTS build-freeze/freeze-average $s 2500000 models/student-selfplay-14596.bin > sets/average/$s.tsf & done; wait
+```
+
+Seeds and any other settings may change: use the ones listed with the finished sets. **A set made here won't match a checksum made elsewhere,** because processors round differently and one changed move changes the rest of a race. Check that it loads and is as good instead:
+
+```sh
+python fitted/fit.py sets/average runs/check 16/24/16/64:1 --steps 200 --held sets/held
+```
+
+It should count 10,000,000 decisions and finish without an error.
+
+## 5. Fit
 
 ```sh
 python fitted/fit.py SET runs/first 16/24/16/64:1 40/56/32/160:1 --held HELD --steps 20000 --decisions 256
 ```
 
-- `SET` and `HELD` are files of decisions. A set of 10 million is about 1 GB, and is held in main memory, not on the card.
+- `SET` and `HELD` are folders from step 4. A set is about 1 GB, and is held in main memory, not on the card.
 - Each network is filters/row/column/hidden, then a seed, then optionally a learning rate. They all learn from the same batches.
 - It saves every 5 minutes. **After an interruption, run the same command again.**
 - `log.jsonl` has points lost per decision, on training batches and on held-out ones with an error across games. Lower is better. Trust the held-out column.
