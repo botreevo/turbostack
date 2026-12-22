@@ -111,7 +111,7 @@ Updates of one network in a day. Today's network needed about 16,000 to reach 26
 
 So we don't need a GPU to find out whether bigger networks play better. The network 5 times bigger gets its 16,000 updates in 11 hours on one core we already have, and the one 19 times bigger in about 13 hours on four. A GPU would buy long runs and many tries at the largest size. That matters only after size is known to help.
 
-**To use four cores on one network,** the C trainer has to split the target evaluations (70–75% of the time) and each minibatch between threads, with a cache for each. It's a small change that can be checked against the single-threaded trainer.
+**The trainer can now use four cores on one network** (`CFLAGS="-DTHREADS=4 -fopenmp"`). Early updates of the network with 5 times the arithmetic take 316 ms, against 726 on one core: 2.3 times faster, not the 3.3 assumed above. Later updates spend more of their time on targets, so they may gain more. The hand-written AVX-512 also works at any size now, so the times above for the bigger networks are too long.
 
 ## Buying, and the old GTX 1660
 
