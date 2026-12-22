@@ -55,7 +55,7 @@ python fitted/fit.py SET runs/first 16/24/16/64:1 40/56/32/160:1 --held HELD --s
 - `SET` and `HELD` are folders from step 4. A set is about 1 GB, and is held in main memory, not on the card.
 - Each network is filters/row/column/hidden, then a seed, then optionally a learning rate. They all learn from the same batches.
 - It saves every 5 minutes. **After an interruption, run the same command again.**
-- `log.jsonl` has points lost per decision, on training batches and on held-out ones with an error across games. Lower is better. Trust the held-out column.
+- `log.jsonl` has points lost per decision, on training batches and on held-out ones with an error across games. Lower is better. Trust the held-out column. Look at the first tenth too: a slow start may cost points for good, and `--easy 2000` and `--ramp 3000` are two possible fixes, still being tested.
 - `runs/first/40-56-32-160_1.bin` is the finished network. To race it, on any machine:
 
 ```sh
