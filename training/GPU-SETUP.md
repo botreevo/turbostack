@@ -38,7 +38,7 @@ Send `card.json` back before starting anything long. It shows which batch size t
 
 ## 4. Get the sets
 
-Download the sets from our storage: Andrew has the command. There are three, each in its own folder: decisions valued by search, decisions valued by the average of two networks, and held-out games for scoring. Then check them against the list of sizes and checksums in this repo. Every line must say OK, and a file that doesn't should be fetched again:
+Download the sets from our storage: Andrew has the command. There are two to learn from, `search` (5 million decisions valued by search) and `average` (10 million valued by the average of two networks), and held-out games to score each, `held-search` and `held-average`. Then check them against the [checksums in this repo](results/frozen/sets/SHA256SUMS), which come with them too. [What is in each set](results/frozen/sets/README.md). Every line must say OK, and a file that doesn't should be fetched again:
 
 ```sh
 cd sets && sha256sum -c SHA256SUMS; cd ..
@@ -49,19 +49,19 @@ The fit takes a folder and uses every `.tsf` file in it. To make a set again ins
 ## 5. Fit
 
 ```sh
-python fitted/fit.py SET runs/first 16/24/16/64:1 40/56/32/160:1 --held HELD --steps 20000 --decisions 256
+python fitted/fit.py sets/search runs/search 16/24/16/64:1 40/56/32/160:1 --held sets/held-search --steps 20000 --decisions 256
 ```
 
-- `SET` and `HELD` are folders from step 4. A set is about 1 GB, and is held in main memory, not on the card.
+- This is one pass over the search set. For the other, use `sets/average`, `sets/held-average` and `runs/average`. A set is about 1 GB, and is held in main memory, not on the card.
 - Each network is filters/row/column/hidden, then a seed, then optionally a learning rate. They all learn from the same batches.
 - It saves every 5 minutes. **After an interruption, run the same command again.**
-- `log.jsonl` has points lost per decision, on training batches and on held-out ones with an error across games. Lower is better. Trust the held-out column.
+- `log.jsonl` has points lost per decision, on training batches and on held-out ones with an error across games. Lower is better. Trust the held-out column. For `held-search` it stays above the training one even for a perfect fit, because those decisions were searched deeper.
 - The first tenth of the steps takes the emptiest boards first, which seemed to help in our CPU fits. To check it at this batch size, run the same command with `--easy 0` and another output folder.
-- `runs/first/40-56-32-160_1.bin` is the finished network. To race it, on any machine:
+- `runs/search/40-56-32-160_1.bin` is the finished network. To race it, on any machine:
 
 ```sh
 make ARCH=native SPATIAL=1 WIDTH=40 CAP=340 DELTA=2 CFLAGS="-DROWF=56 -DCOLF=32 -DHID=160" BUILD=build-40 build-40/race
-build-40/race 0 3 runs/first/40-56-32-160_1.bin > races.csv
+build-40/race 0 3 runs/search/40-56-32-160_1.bin > races.csv
 ```
 
 **If it runs out of memory,** halve `--decisions` or fit fewer networks at once. **On a rented machine,** copy `runs/` off regularly, and stop the machine when you finish: it charges while idle.
