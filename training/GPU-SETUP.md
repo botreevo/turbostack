@@ -38,31 +38,13 @@ Send `card.json` back before starting anything long. It shows which batch size t
 
 ## 4. Get the sets
 
-Keep each set in its own folder. The fit takes a folder and uses every `.tsf` file in it.
-
-**Search-valued decisions and the held-out ones: copy them.** They take hours to make, so they are kept in a private copy, compressed and in pieces under 100 MB. Andrew has the command to fetch it. Then, in its folder:
+Download the sets from our storage: Andrew has the command. There are three, each in its own folder: decisions valued by search, decisions valued by the average of two networks, and held-out games for scoring. Then check them against the list of sizes and checksums in this repo. Every line must say OK, and a file that doesn't should be fetched again:
 
 ```sh
-sha256sum -c SHA256SUMS && for f in *.tsf.xz; do xz -dk "$f"; done
+cd sets && sha256sum -c SHA256SUMS; cd ..
 ```
 
-Every line must say OK. If one doesn't, fetch that piece again.
-
-**The averaged decisions: make them here,** about 50 core-minutes. This needs the generator's code and weights, which come with the private copy (`GEN` and `WEIGHTS` below). Four seeds, one for each core:
-
-```sh
-GEN=...; WEIGHTS=...; mkdir -p sets/average
-make ARCH=native SPATIAL=1 WIDTH=16 CAP=340 DELTA=2 WITHGEN=$GEN BUILD=build-freeze freeze
-for s in 1 2 3 4; do GENERATOR_NET=$WEIGHTS build-freeze/freeze-average $s 2500000 models/student-selfplay-14596.bin > sets/average/$s.tsf & done; wait
-```
-
-Seeds and any other settings may change: use the ones listed with the finished sets. **A set made here won't match a checksum made elsewhere,** because processors round differently and one changed move changes the rest of a race. Check that it loads and is as good instead:
-
-```sh
-python fitted/fit.py sets/average runs/check 16/24/16/64:1 --steps 200 --held sets/held
-```
-
-It should count 10,000,000 decisions and finish without an error.
+The fit takes a folder and uses every `.tsf` file in it. To make a set again instead, see [`fitted/freeze.c`](fitted/freeze.c). **A set made on another machine won't match these checksums,** because processors round differently and one changed move changes the rest of a race.
 
 ## 5. Fit
 
