@@ -36,7 +36,7 @@ The hours are estimates from move times (2–4 µs a value, about 45 µs a prune
 - **Fitted copies land about 1.5–2.2 points of max below their teacher.** They were still improving when they stopped: raw points lost per decision fell from 10.1 to 7.5 over the second half of 20,000 steps in one fit, and four to five times the training took one shape from 62.8% to 65.1% of max. More training is exactly what a GPU gives. Self-play then took one copy from 64.4% to about 67.4%, so it is needed either way.
 - **Networks of our size take in about 5% of what search finds.** Widening the dense layer or the whole network didn't clearly help, but the network widened throughout got only a fifth of the passes. So a much larger network, trained fully, is untested, not ruled out. This is the main reason to try a GPU and also the main risk.
 - **The cheapest test of that** is a network of 5 times the arithmetic on ten times the search labels used before (5 million decisions). One pass is about 4 hours on one core with every landing used, or 7–20 minutes on the 1660. If it takes in no more than 15% of the search's gain on held-out games, stop there.
-- **A frozen set may cost about 0.7 points of max at the start,** if the pilot's result below carries over to longer fits. Two fixes are being tested.
+- **A frozen set may cost about 0.7 points of max at the start,** if the pilot's result below carries over to longer fits. An easier start seems to win back about half.
 
 ### Pilot on our CPUs
 
@@ -44,7 +44,8 @@ Turbo7 fitted today's network to the average of the student and the 27K network,
 
 - **A set can be used about eight times:** 160,000 decisions eight times scored 0.31 ± 0.21 points of max more than 1.28 million once. Using 40,000 thirty-two times lost 0.41 ± 0.21. So 5–10 million decisions are plenty for 20,000 steps of 256, which take 5 million.
 - **The network's own boards aren't needed:** +0.10 ± 0.20 points of max on fresh boards, and +0.02 ± 0.21 as a second round.
-- **One pass over a frozen set trails the same fit on fresh boards by 0.66 ± 0.21 points of max.** The likely cause is the start. Fresh boards begin nearly empty and fill up, while a shuffled set gives full boards from the first step, and at step 2,000 it was losing 51 raw points a decision against 12. Two fixes are being tested: the first 2,000 steps emptiest board first (`--easy 2000` in `fit.py`), and a learning rate that rises over 3,000 steps, not 500 (`--ramp 3000`).
+- **One pass over a frozen set trails the same fit on fresh boards by 0.66 ± 0.21 points of max.** The likely cause is the start. Fresh boards begin nearly empty and fill up, while a shuffled set gives full boards from the first step, and at step 2,000 it was losing 51 raw points a decision against 12.
+- **Starting with the emptiest boards helps a little:** +0.32 ± 0.21 points of max with the first 2,000 of the 20,000 steps sorted that way, about half the gap. That isn't proven, but it's free, so `fit.py` does it for the first tenth of a run (`--easy`, 0 for off). Raising the learning rate over 3,000 steps, not 500, lost 0.64 ± 0.22. Both were tested at 64 decisions a step only, so the first GPU run should include a pair with and without it at 256.
 
 ### The code to run on the 1660
 
