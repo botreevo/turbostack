@@ -1,6 +1,6 @@
 # Would a small GPU help?
 
-**Recommendation: spend nothing yet, and try the old GTX 1660 first.** The best use for a GPU is Andrew's idea: freeze a big set of boards labelled by the best network and search, and fit many networks to it. That suits a GPU far better than our self-play trainer does. By this model even the 1660 would do the fitting work of 7 to 70 of our cores, and an RTX 3090 that of 50 to 500. Self-play on CPUs then takes the best one or two networks further. Rent a card, for $20–50, only when a fit on the 1660 is worth doing ten times larger. Don't buy one.
+**Recommendation: spend nothing yet, and try the old GTX 1660 first.** The best use for a GPU is Andrew's idea: freeze a big set of boards labelled by the best network and search, and fit many networks to it. That suits a GPU far better than our self-play trainer does. By this model even the 1660 would do the fitting work of 7 to 33 of our cores, and an RTX 3090 that of 46 to 230. Self-play on CPUs then takes the best one or two networks further. Rent a card, for $20–50, only when a fit on the 1660 is worth doing ten times larger. Don't buy one.
 
 The CPU numbers here are measured. The GPU numbers are a model built on assumed efficiencies. Nobody has run this on a GPU yet. Written 22 December 2026.
 
@@ -8,13 +8,13 @@ The CPU numbers here are measured. The GPU numbers are a model built on assumed 
 
 **Why it suits a GPU.** Self-play spends 75% of its time valuing landings that differ by one piece, where caching makes a CPU five times faster. Fitting is all learning on unrelated boards, where the CPU has no such trick. It needs no moves generated, no turn-by-turn play and no port of the trainer, and batches can be as large as learning allows.
 
-**Speed.** One core learns 42,000 boards a second for today's network, 4,700 at 5 times the arithmetic and 1,300 at 19 times. That is measured, but the learner isn't hand-tuned as the target network is, so perhaps 2 times is left there. The cards are modelled at a batch of 16,384 boards, with the same assumptions as below:
+**Speed.** One core learns 42,000 boards a second for today's network, 7,800 at 5 times the arithmetic and 2,900 at 19 times. Those are measured with other jobs running. The first is our C trainer and the other two are PyTorch, which beats our C by about 2 times on the bigger networks. (An earlier version of this page used the C for all three, which made the cards look about twice as good there.) The cards are modelled at a batch of 16,384 boards, with the same assumptions as below:
 
 | network | GTX 1660, boards a second | in our cores | RTX 3090, boards a second | in our cores |
 |---|---:|---:|---:|---:|
 | today's | 0.3–0.9 million | 7–20 | 1.9–5.4 million | 46–130 |
-| 5 times | 0.10–0.26 million | 22–55 | 0.7–1.8 million | 150–380 |
-| 19 times | 0.04–0.09 million | 31–70 | 0.3–0.6 million | 220–490 |
+| 5 times | 0.10–0.26 million | 13–33 | 0.7–1.8 million | 91–230 |
+| 19 times | 0.04–0.09 million | 14–31 | 0.3–0.6 million | 100–220 |
 
 - **Small batches are slower.** At 1,472 boards, a step of the size used in our CPU fits, a 3090 manages 1.0–2.6 million a second on today's network. Networks of one shape can be stacked and trained as one, for different seeds, rates or losses, which wins most of that back. Different shapes still launch their own operations, but they share the set in the card's memory.
 - **The shape screen,** 18 shapes and two seeds, took 6 core-hours at about 20 million boards a fit. With ten times the boards, at today's cost a board, it is about 20–60 minutes on a 3090 or 2.5–7 hours on the 1660. Shapes with a second convolution cost several times more.
@@ -35,7 +35,7 @@ The hours are estimates from move times (2–4 µs a value, about 45 µs a prune
 
 - **Fitted copies land about 600–900 below their teacher.** They were still improving when they stopped: points lost per decision fell from 10.1 to 7.5 over the second half of 20,000 steps in one fit, and four to five times the training took one shape from 25,609 to 26,569. More training is exactly what a GPU gives. Self-play then took one copy from 26,256 to about 27,500, so it is needed either way.
 - **Networks of our size take in about 5% of what search finds.** Widening the dense layer or the whole network didn't clearly help, but the network widened throughout got only a fifth of the passes. So a much larger network, trained fully, is untested, not ruled out. This is the main reason to try a GPU and also the main risk.
-- **The cheapest test of that** is a network of 5 times the arithmetic on ten times the search labels used before (5 million decisions). One pass is about 7 hours on one core with every landing used, or 7–20 minutes on the 1660. If it takes in no more than 15% of the search's gain on held-out games, stop there.
+- **The cheapest test of that** is a network of 5 times the arithmetic on ten times the search labels used before (5 million decisions). One pass is about 4 hours on one core with every landing used, or 7–20 minutes on the 1660. If it takes in no more than 15% of the search's gain on held-out games, stop there.
 - **Networks reach boards their teacher never does.** I expect a second round: fit, let the fitted network play, label 20–50% new boards from its games, and fit again. The pilot below tests this.
 
 ### Pilot on our CPUs
@@ -44,7 +44,13 @@ Turbo7 is running it: today's network fitted to the average of the student and t
 
 ### The code to run on the 1660
 
-[`fitted/fit.py`](fitted/fit.py) fits a row-and-column network of any size to a stored set, on a CPU or a GPU, and saves it as a file our race player reads. From the same start and the same decisions as the C fit, 20 steps end with the same weights to rounding: an rms difference of 1e-9, where the steps moved them by 5e-4. By 200 steps rounding has grown to a tenth of the distance moved, and the points lost per decision are close, 30.3 against 29.2. It has not run on a GPU, and on a busy CPU core it is about ten times slower than the C.
+[GPU-SETUP.md](GPU-SETUP.md) goes from a bare machine to a running fit.
+
+- [`fitted/card.py`](fitted/card.py) measures a card in about five minutes, to replace the modelled numbers here.
+- [`fitted/fit.py`](fitted/fit.py) fits one or several row-and-column networks of any size to the same stored set, scores them on held-out decisions, resumes after an interruption, and saves files that our race player reads. From the same start and decisions as the C fit, 20 steps end with the same weights to rounding: an rms difference of 1e-9, where the steps moved them by 5e-4. A run killed partway and resumed ends with exactly the weights of one left alone.
+- The set stays compact, about 95 bytes a decision, and [`frozen_read.c`](fitted/frozen_read.c) rebuilds the landings as they are needed: 10.7 million a second from one thread, more than a card should need for one network.
+
+All of it is tested on a CPU only.
 
 **Is it better than the original plan?** Yes, as a use for a GPU. Porting self-play would give 6 to 15 cores' worth on today's network, and this gives 46 to 130. The limit is that a fit copies its labels. Only search labels can take a network past its teacher, and that hasn't worked at our size.
 
