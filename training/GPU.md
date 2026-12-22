@@ -40,7 +40,11 @@ The hours are estimates from move times (2–4 µs a value, about 45 µs a prune
 
 ### Pilot on our CPUs
 
-Today's network, 20,000 steps of 64 decisions, everything else equal: fresh boards half from its own play as now, fresh boards from the teacher only, and frozen sets of 640,000, 160,000 and 40,000 decisions. Two seeds. Then a second round with boards from the fitted network's own play. [`fitted/distil_zen.c`](fitted/distil_zen.c), `FROZEN=` and `OWN=`. Running.
+Turbo7 is running it: today's network fitted to the average of the student and the 27K network for 20,000 steps, on fresh boards with and without its own play, on frozen sets of 40,000 to 1.28 million decisions, and then on a second round with boards from the fitted network's own play. Two seeds, judged by races.
+
+### The code to run on the 1660
+
+[`fitted/fit.py`](fitted/fit.py) fits a row-and-column network of any size to a stored set, on a CPU or a GPU, and saves it as a file our race player reads. From the same start and the same decisions as the C fit, 20 steps end with the same weights to rounding: an rms difference of 1e-9, where the steps moved them by 5e-4. By 200 steps rounding has grown to a tenth of the distance moved, and the points lost per decision are close, 30.3 against 29.2. It has not run on a GPU, and on a busy CPU core it is about ten times slower than the C.
 
 **Is it better than the original plan?** Yes, as a use for a GPU. Porting self-play would give 6 to 15 cores' worth on today's network, and this gives 46 to 130. The limit is that a fit copies its labels. Only search labels can take a network past its teacher, and that hasn't worked at our size.
 
