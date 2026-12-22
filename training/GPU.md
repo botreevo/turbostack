@@ -93,7 +93,7 @@ The same boards with wider networks, which keep the caching but not the hand-wri
 | 5 times the arithmetic | 30–75 | 10–28 | 16–43 | 5 | 61–152 | 16–40 |
 | 19 times | 85–188 | 20–63 | 24–70 | 6 | 136–327 | 29–69 |
 
-For today's network the 30 small optimiser steps are the largest part: a GPU spends most of each one starting work, not doing it. Sixteen times the boards and minibatch would raise its worth to 8–22 cores, if learning holds up.
+For today's network the 30 small optimiser steps are the largest part: a GPU spends most of each one starting work, not doing it. Sixteen times the boards and minibatch would raise its worth to 8–22 cores if learning held up. [It didn't](#more-boards-at-once-learn-less).
 
 ## What $20–50 would buy
 
@@ -129,6 +129,24 @@ So we don't need a GPU to find out whether bigger networks play better. The netw
 - **The GTX 1660,** for self-play training, has [5.0 TFLOPS, or about 5.4 as the Ti](https://technical.city/en/video/GeForce-GTX-1660-Ti-vs-GeForce-GTX-1660), a seventh of a 3090. The Super has the same arithmetic as the plain card and faster memory. The model makes it worth 1–4 of our cores on today's network, 3–7 at 5 times and 4–11 at 19 times. That's for self-play training, where it adds about one more of our machines, for big networks only.
 - **It is more useful for fitting a frozen set,** as above, and for writing and testing GPU code for free. It measures the launch overhead, which depends more on the computer and software than on the card, and shows whether results match the C trainer. Current PyTorch [still supports its generation](https://dev-discuss.pytorch.org/t/notice-cuda-12-6-wheels-will-no-longer-be-published-from-pytorch-2-15-drops-maxwell-pascal-volta/3432).
 
+## More boards at once learn less
+
+Today's network from random weights, 4.8 million decisions each, with boards, decisions an update and minibatch all scaled together. The learning rate drops to zero over the last sixth. Scores are greedy, on the same 2,048 races (blocks 0–7).
+
+| boards | updates | learning rate | score | against 64 boards |
+|---:|---:|---:|---:|---:|
+| 64 | 4,800 | 0.0005 | 26,131 ± 104 | |
+| 256 | 1,200 | 0.001 | 23,962 ± 106 | −2,169 ± 134 |
+| 1,024 | 300 | 0.001 | 20,442 ± 121 | −5,689 ± 147 |
+| 1,024 | 300 | 0.002 | 18,652 ± 133 | −7,479 ± 157 |
+
+- **Going by points while training, before the rate drops,** 256 boards need about 2.5 times the decisions to reach the same level, and 1,024 boards about 3.5 times.
+- **For today's network that cancels the gain on a GPU.** The model gives 1,024 boards at most about 1.5 times the speed of 64, so self-play should stay at 64 boards.
+- **What this doesn't settle:** it's one seed and a short run from random weights, the hardest stage for big batches. I tried one learning rate at 256 boards and two at 1,024. Late training may lose less. I also didn't try more boards with the small minibatch kept, which would help a GPU with the targets but not with the optimiser steps.
+- It says nothing against fitting a frozen set, where the positions don't depend on the network being trained.
+
+The races and training logs are in [`results/boards/`](results/boards/).
+
 ## Rental plan for self-play training
 
 This is for porting the trainer, now the second choice. For fitting, the gate is simpler: a fit on the 1660 has beaten the CPU fits and needs a run ten times larger.
@@ -136,7 +154,7 @@ This is for porting the trainer, now the second choice. For fitting, the gate is
 **Before asking Andrew to spend anything, all four must be true:**
 
 1. A network at least 5 times bigger plays clearly better than today's after equal updates: at least 200 points a race, on two seeds.
-2. Learning per decision holds with at least 4 times as many boards at once.
+2. Learning per decision holds with at least 4 times as many boards at once. **Failed in a short test**, [below](#more-boards-at-once-learn-less).
 3. The GPU code gives the C trainer's results on a CPU: the same values to rounding, and the same learning curve within seed noise over 1,000 updates.
 4. It has run on the GTX 1660 without errors, saving its state and resuming.
 
