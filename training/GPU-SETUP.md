@@ -38,7 +38,7 @@ Send `card.json` back before starting anything long. It shows which batch size t
 
 ## 4. Get the sets
 
-Download the sets from our storage: Andrew has the command. There are three, each in its own folder: decisions valued by search, decisions valued by the average of two networks, and held-out games for scoring. Then check them against the list of sizes and checksums in this repo. Every line must say OK, and a file that doesn't should be fetched again:
+Download the sets from our storage: Andrew has the command. There are three, each in its own folder: decisions valued by search, decisions valued by the average of two networks, and held-out games for scoring. Then check them against the [checksums in this repo](results/frozen/sets/SHA256SUMS), which come with them too. [What is in each set](results/frozen/sets/README.md). Every line must say OK, and a file that doesn't should be fetched again:
 
 ```sh
 cd sets && sha256sum -c SHA256SUMS; cd ..
