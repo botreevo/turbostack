@@ -158,7 +158,7 @@ This is for porting the trainer, now the second choice. For fitting, the gate is
 
 **Before asking Andrew to spend anything, all four must be true:**
 
-1. A network at least 5 times bigger plays clearly better than today's after equal updates: at least 0.5 points of max, on two seeds. **Met so far:** the network 5 times bigger is [1.08 points of max ahead](RESULTS.md#five-times-the-arithmetic-from-random-weights) after 8,200 updates on two seeds, but no better for its cost on a CPU. Longer runs are under way.
+1. A network at least 5 times bigger plays clearly better than today's after equal updates: at least 0.5 points of max, on two seeds. **Met:** the network 5 times bigger is [1.41 points of max ahead](RESULTS.md#five-times-the-arithmetic-from-random-weights) after 16,000 updates, on two seeds, and 0.85 ahead of today's network after 27,800 updates for about 3.4 times the core-hours. Whether today's network would catch up with as many core-hours is untested.
 2. Learning per decision holds with at least 4 times as many boards at once. **Failed in a short test**, [below](#more-boards-at-once-learn-less).
 3. The GPU code gives the C trainer's results on a CPU: the same values to rounding, and the same learning curve within seed noise over 1,000 updates.
 4. It has run on the GTX 1660 without errors, saving its state and resuming.
