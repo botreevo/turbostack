@@ -19,7 +19,7 @@ Session names changed on 22 December: Zen 1–5 are now Turbo1–5, Strategy is 
 | Turbo5 | Row-and-column from scratch, 2 seeds: 26,962 and 26,809 after 2 hours; 4-hour copies about 06:35. One extra convolution (`DEEP=1`): 26,961 and 26,991 at about equal computing, so level, at 2.7 times the time per move. Another copy about 06:15 | Both networks in search at equal time per move, which decides the deeper shape | about 07:00 |
 | Turbo8 | Tuning the one-phase recipe for the row-and-column shape at about 1 core-hour. It reproduces exactly. Four rates, .00025 to .002, first look after 2,400 updates about 06:35, 1-hour scores about 08:20 | Batch, trace length, random mirroring (`MIRROR=1`, Andrew's idea), then the winner at 2 hours | after 08:20, times to come |
 | Turbo9 | Row-and-column networks of 13,342 and 115,670 weights against today's 51,898, 2 seeds each, at equal updates and equal time. A move takes 0.70 and 1.38 times as long. First scores about 06:30 (smallest) and 07:20 (largest) | Middle sizes if the curve is interesting. Pruned search at 44, 136 and 460 µs if the smallest holds up | about 10:15 |
-| Turbo10 | Survival-only training in the row-and-column shape, 2 seeds, with one of Turbo4's small networks beside it. 25-minute copies about 06:05, equal updates (15,800) about 07:20 | Points plus a price on dying, as soon as a checkpoint lives about a million pieces | after 07:20 |
+| Turbo10 | Points plus a price on dying, 1e7 and 3e7, in the row-and-column shape, about 06:50. Survival-only training carries on beside it: after a quarter of the updates it's level with the small bands (0 and 1 deaths in 4M pieces each) | 40M pieces for each survivor, then more prices | after 07:20 |
 
 The older Turbostack session, now labelled (old), stays idle by Andrew's choice. It can answer questions about the earlier training.
 
@@ -30,6 +30,7 @@ The older Turbostack session, now labelled (old), stays idle by Andrew's choice.
 | 3 | Remove parts of the winning recipe one at a time | Goal 2: keep only what earns its place | Turbo2 | A recipe near 27,000 |
 | 4 | Adaptive search and pruning for whichever network ends up best | Search should follow the best network | Turbo7 | A new best network |
 | 5 | Time every player again on an idle machine | Times vary by up to 40% between runs | Any, 15 minutes | A quiet machine |
+| 8 | Rent a GPU for a few hours to train a network 5 to 20 times bigger. Andrew will consider it once we say it looks worthwhile | Modelled at 16–69 of our cores for networks that size, but only 6–15 for today's | Turbo6 | A larger network playing clearly better, training that holds up with 4 or more times the boards at once, and GPU code that matches the C trainer |
 
 ## Dropped
 
