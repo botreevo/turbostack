@@ -2,7 +2,7 @@
 
 **Recommendation: spend nothing yet, and try the old GTX 1660 first.** The best use for a GPU is Andrew's idea: freeze a big set of boards labelled by the best network and search, and fit many networks to it. That suits a GPU far better than our self-play trainer does. By this model even the 1660 would do the fitting work of 7 to 33 of our cores, and an RTX 3090 that of 46 to 230. Self-play on CPUs then takes the best one or two networks further. Rent a card, for $20–50, only when a fit on the 1660 is worth doing ten times larger. Don't buy one.
 
-The CPU numbers here are measured. The GPU numbers are a model built on assumed efficiencies. Nobody has run this on a GPU yet. Written 22 December 2026.
+The CPU numbers here are measured. The GPU numbers are a model built on assumed efficiencies. Nobody has run this on a GPU yet. Scores are percentages of the maximum possible, 40,800 at 340 pieces, and differences are in points of that. Written 22 December 2026.
 
 ## Leading option: a frozen set, and many networks fitted to it
 
@@ -33,18 +33,18 @@ The hours are estimates from move times (2–4 µs a value, about 45 µs a prune
 
 ### The known obstacles
 
-- **Fitted copies land about 600–900 below their teacher.** They were still improving when they stopped: points lost per decision fell from 10.1 to 7.5 over the second half of 20,000 steps in one fit, and four to five times the training took one shape from 25,609 to 26,569. More training is exactly what a GPU gives. Self-play then took one copy from 26,256 to about 27,500, so it is needed either way.
+- **Fitted copies land about 1.5–2.2 points of max below their teacher.** They were still improving when they stopped: raw points lost per decision fell from 10.1 to 7.5 over the second half of 20,000 steps in one fit, and four to five times the training took one shape from 62.8% to 65.1% of max. More training is exactly what a GPU gives. Self-play then took one copy from 64.4% to about 67.4%, so it is needed either way.
 - **Networks of our size take in about 5% of what search finds.** Widening the dense layer or the whole network didn't clearly help, but the network widened throughout got only a fifth of the passes. So a much larger network, trained fully, is untested, not ruled out. This is the main reason to try a GPU and also the main risk.
 - **The cheapest test of that** is a network of 5 times the arithmetic on ten times the search labels used before (5 million decisions). One pass is about 4 hours on one core with every landing used, or 7–20 minutes on the 1660. If it takes in no more than 15% of the search's gain on held-out games, stop there.
-- **A frozen set may cost about 270 points at the start,** if the pilot's result below carries over to longer fits. Two fixes are being tested.
+- **A frozen set may cost about 0.7 points of max at the start,** if the pilot's result below carries over to longer fits. Two fixes are being tested.
 
 ### Pilot on our CPUs
 
 Turbo7 fitted today's network to the average of the student and the 27K network, 20,000 steps of 64 decisions, two seeds, 2,048 races for each fit. [Full table](RESULTS.md#fitting-to-frozen-sets-of-decisions-pilot).
 
-- **A set can be used about eight times:** 160,000 decisions eight times scored 125 ± 84 more than 1.28 million once. Using 40,000 thirty-two times lost 167 ± 86. So 5–10 million decisions are plenty for 20,000 steps of 256, which take 5 million.
-- **The network's own boards aren't needed:** +39 ± 82 on fresh boards, and +10 ± 87 as a second round.
-- **One pass over a frozen set trails the same fit on fresh boards by 271 ± 85.** The likely cause is the start. Fresh boards begin nearly empty and fill up, while a shuffled set gives full boards from the first step, and at step 2,000 it was losing 51 points a decision against 12. Two fixes are being tested: the first 2,000 steps emptiest board first (`--easy 2000` in `fit.py`), and a learning rate that rises over 3,000 steps, not 500 (`--ramp 3000`).
+- **A set can be used about eight times:** 160,000 decisions eight times scored 0.31 ± 0.21 points of max more than 1.28 million once. Using 40,000 thirty-two times lost 0.41 ± 0.21. So 5–10 million decisions are plenty for 20,000 steps of 256, which take 5 million.
+- **The network's own boards aren't needed:** +0.10 ± 0.20 points of max on fresh boards, and +0.02 ± 0.21 as a second round.
+- **One pass over a frozen set trails the same fit on fresh boards by 0.66 ± 0.21 points of max.** The likely cause is the start. Fresh boards begin nearly empty and fill up, while a shuffled set gives full boards from the first step, and at step 2,000 it was losing 51 raw points a decision against 12. Two fixes are being tested: the first 2,000 steps emptiest board first (`--easy 2000` in `fit.py`), and a learning rate that rises over 3,000 steps, not 500 (`--ramp 3000`).
 
 ### The code to run on the 1660
 
@@ -115,7 +115,7 @@ Network evaluations for each dollar, in billions, from the worst speed and price
 - **At 5 times it's unclear.** The ranges overlap, and hand-written AVX-512 for the wider network might speed the CPU up by about 1.6 times, as it does for today's.
 - **At 19 times the GPU probably wins,** by 1 to 6 times in the middle of the ranges.
 
-Updates of one network in a day. Today's network needed about 16,000 to reach 26,800–27,000 from random weights. A bigger one may need more.
+Updates of one network in a day. Today's network needed about 16,000 to reach about 66% of max from random weights. A bigger one may need more.
 
 | network | one of our cores | four of our cores, if threads give 3.3 times | RTX 3090 | RTX 4090 |
 |---|---:|---:|---:|---:|
@@ -137,12 +137,12 @@ So we don't need a GPU to find out whether bigger networks play better. The netw
 
 Today's network from random weights, 4.8 million decisions each, with boards, decisions an update and minibatch all scaled together. The learning rate drops to zero over the last sixth. Scores are greedy, on the same 2,048 races (blocks 0–7).
 
-| boards | updates | learning rate | score | against 64 boards |
+| boards | updates | learning rate | % of max | against 64 boards |
 |---:|---:|---:|---:|---:|
-| 64 | 4,800 | 0.0005 | 26,131 ± 104 | |
-| 256 | 1,200 | 0.001 | 23,962 ± 106 | −2,169 ± 134 |
-| 1,024 | 300 | 0.001 | 20,442 ± 121 | −5,689 ± 147 |
-| 1,024 | 300 | 0.002 | 18,652 ± 133 | −7,479 ± 157 |
+| 64 | 4,800 | 0.0005 | 64.05 ± 0.25 | |
+| 256 | 1,200 | 0.001 | 58.73 ± 0.26 | −5.32 ± 0.33 |
+| 1,024 | 300 | 0.001 | 50.10 ± 0.30 | −13.94 ± 0.36 |
+| 1,024 | 300 | 0.002 | 45.72 ± 0.33 | −18.33 ± 0.39 |
 
 - **Going by points while training, before the rate drops,** 256 boards need about 2.5 times the decisions to reach the same level, and 1,024 boards about 3.5 times.
 - **For today's network that cancels the gain on a GPU.** The model gives 1,024 boards at most about 1.5 times the speed of 64, so self-play should stay at 64 boards.
@@ -157,7 +157,7 @@ This is for porting the trainer, now the second choice. For fitting, the gate is
 
 **Before asking Andrew to spend anything, all four must be true:**
 
-1. A network at least 5 times bigger plays clearly better than today's after equal updates: at least 200 points a race, on two seeds.
+1. A network at least 5 times bigger plays clearly better than today's after equal updates: at least 0.5 points of max, on two seeds. **Met so far:** the network 5 times bigger is [1.08 points of max ahead](RESULTS.md#five-times-the-arithmetic-from-random-weights) after 8,200 updates on two seeds, but no better for its cost on a CPU. Longer runs are under way.
 2. Learning per decision holds with at least 4 times as many boards at once. **Failed in a short test**, [below](#more-boards-at-once-learn-less).
 3. The GPU code gives the C trainer's results on a CPU: the same values to rounding, and the same learning curve within seed noise over 1,000 updates.
 4. It has run on the GTX 1660 without errors, saving its state and resuming.
